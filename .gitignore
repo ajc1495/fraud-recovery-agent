@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+
+# Local data: real case data must never end up in git
+*.sqlite3
+*.db
+data/local/
+
+# Editors and OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

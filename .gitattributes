@@ -1,0 +1,7 @@
+# Store text files with LF line endings in the repo, so Windows and Linux (CI, Docker) agree.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
