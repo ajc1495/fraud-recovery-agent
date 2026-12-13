@@ -1,0 +1,240 @@
+# Rule cards: every legal rule the agent may rely on, in plain English, tied to its source.
+#
+# - `summary` is our paraphrase: this is what users and the LLM see.
+# - `quote` holds the source's exact words, only where we have them verbatim.
+# - `verified_on` is the date the card was checked against the source text.
+# These cards have not been reviewed by a lawyer. The product says "assistance, not legal advice".
+
+[source.rbi_2026_amendment]
+title = "RBI (Commercial Banks – Responsible Business Conduct) Third Amendment Directions, 2026"
+reference = "RBI/2026-27/167, DOR.MCS.REC.No.130/01-01-032/2026-27, dated 24 June 2026"
+url = "https://rbi.org.in/Scripts/NotificationUser.aspx?Id=13543&Mode=0"
+
+# ---------------------------------------------------------------- scope and definitions
+
+[[card]]
+id = "rbi2026.applicability"
+regime = "rbi_2026"
+title = "Which transactions the 2026 rules cover"
+summary = """\
+The new rules apply to electronic banking transactions made on or after 1 January 2027 at commercial banks. \
+Small finance banks, payments banks, regional rural banks, local area banks and urban co-operative banks \
+have separate, similar directions."""
+quote = "shall apply in cases of electronic banking transactions undertaken by customers of a bank on or after January 1, 2027"
+source = "rbi_2026_amendment"
+paragraph = "3(2)"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.fraudulent_transaction"
+regime = "rbi_2026"
+title = "What counts as a fraudulent transaction"
+summary = """\
+A fraudulent transaction is one carried out by someone else using credentials obtained from the customer by \
+fraud, one the customer made themselves under coercion or duress from a third party, or any unauthorised transaction."""
+quote = "executed by the customer by granting approval under coercion or duress from the third-party"
+source = "rbi_2026_amendment"
+paragraph = "4(15A)"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.unauthorised_transaction"
+regime = "rbi_2026"
+title = "What counts as an unauthorised transaction"
+summary = """\
+An unauthorised transaction is one the customer did not authorise, including one caused by the bank's \
+negligence or by a third-party breach."""
+quote = "an EBT which is not authorised by a customer and inter alia includes an EBT occurring on account of negligence by a bank and / or a third-party breach"
+source = "rbi_2026_amendment"
+paragraph = "4(26B)"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.third_party_breach"
+regime = "rbi_2026"
+title = "Third-party breach"
+summary = """\
+A third-party breach is a failure that lies with neither the bank nor the customer. It includes intermediaries \
+such as UPI apps (third-party application providers), payment aggregators, payment gateways and telecom providers."""
+source = "rbi_2026_amendment"
+paragraph = "4(26.1A)"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.bank_negligence"
+regime = "rbi_2026"
+title = "Bank negligence"
+summary = """\
+Bank negligence includes not having the mandated safety systems, not sending mandatory alerts, not providing \
+24x7 reporting channels, not acting diligently after the customer reports, and system malfunctions, security \
+breaches or internal fraud that cause unauthorised transactions."""
+source = "rbi_2026_amendment"
+paragraph = "4(20B)"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.customer_negligence"
+regime = "rbi_2026"
+title = "Customer negligence"
+summary = """\
+Customer negligence includes not taking reasonable care of a PIN, password, OTP or other credentials (including \
+giving them to another person, intentionally or otherwise), not telling the bank promptly, ignoring specific and \
+clear warnings from the bank that a payment is likely a scam, downloading malicious apps, and not keeping contact \
+details up to date."""
+quote = "providing credentials for carrying out transactions to another person, whether intentionally or otherwise"
+source = "rbi_2026_amendment"
+paragraph = "4(20C)"
+verified_on = 2026-12-12
+
+# ---------------------------------------------------------------- who bears the loss
+
+[[card]]
+id = "rbi2026.zero_liability_bank_negligence"
+regime = "rbi_2026"
+title = "Zero liability when the bank is at fault"
+summary = """\
+If the fraud happened because of the bank's negligence or deficiency, the customer has zero liability and the \
+money is reversed, whether or not it was reported and whenever it was reported."""
+source = "rbi_2026_amendment"
+paragraph = "76L"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.zero_liability_third_party"
+regime = "rbi_2026"
+title = "Zero liability for a third-party breach reported within 5 days"
+summary = """\
+If the fraud is due to a third-party breach and the customer reports it to the bank within 5 calendar days of \
+the transaction, the customer has zero liability and the money is reversed. If it is reported later, liability \
+depends on the bank's own policy."""
+source = "rbi_2026_amendment"
+paragraph = "76M"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.customer_negligence_liability"
+regime = "rbi_2026"
+title = "Liability when the customer was negligent"
+summary = """\
+If the fraud was due to the customer's negligence, the customer bears the loss, except any part covered by the \
+compensation scheme, until they report the fraud to the bank. Any loss after reporting is borne by the bank."""
+quote = "to the extent of loss not eligible for compensation"
+source = "rbi_2026_amendment"
+paragraph = "76N, 76O"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.bank_may_waive"
+regime = "rbi_2026"
+title = "The bank may waive liability"
+summary = "The bank may waive any customer liability at its discretion."
+source = "rbi_2026_amendment"
+paragraph = "76P"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.burden_of_proof"
+regime = "rbi_2026"
+title = "The bank must prove customer liability"
+summary = """\
+The burden of proving that the customer is liable lies on the bank. The bank must classify every complaint \
+under the defined categories."""
+source = "rbi_2026_amendment"
+paragraph = "76K"
+verified_on = 2026-12-12
+
+# ---------------------------------------------------------------- how the bank must handle a complaint
+
+[[card]]
+id = "rbi2026.reporting_channels"
+regime = "rbi_2026"
+title = "24x7 reporting channels"
+summary = """\
+Banks must offer 24x7 fraud reporting channels (such as phone banking, SMS, IVR, a toll-free helpline, a dedicated \
+email or the home branch), linked directly from their website and app home page. They must tell customers to \
+report fraud to the bank and on cybercrime.gov.in or 1930 at the earliest, because delay increases the risk of loss."""
+source = "rbi_2026_amendment"
+paragraph = "76G"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.acknowledgement"
+regime = "rbi_2026"
+title = "Immediate acknowledgement with a complaint number"
+summary = """\
+The bank must immediately acknowledge a fraud complaint with a complaint number and the date and time of \
+receipt, by SMS, email or in-app notification."""
+source = "rbi_2026_amendment"
+paragraph = "76I"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.bank_first_response"
+regime = "rbi_2026"
+title = "What the bank must do on receiving a complaint"
+summary = """\
+On receiving a complaint, the bank must promptly take steps to stop further unauthorised transactions and advise \
+the customer to report on the National Cyber Crime Reporting Portal (cybercrime.gov.in) or 1930."""
+source = "rbi_2026_amendment"
+paragraph = "76J"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.resolution_time"
+regime = "rbi_2026"
+title = "Deadline for the bank to resolve the complaint"
+summary = """\
+The bank must respond within the time set in its policy, and no later than 45 calendar days from receiving the \
+complaint (60 calendar days for cross-border fraud). A zero-liability response must include the reversal details; \
+a response in a negligence case must explain the compensation scheme where the customer is eligible."""
+quote = "within such time as may be specified in the bank's policy"
+source = "rbi_2026_amendment"
+paragraph = "76Q"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.reversal"
+regime = "rbi_2026"
+title = "How money is reversed"
+summary = """\
+Reversals are value-dated to the date of the fraud, with no loss of interest and no extra interest or charges for \
+the customer. For credit card complaints, the bank must give a shadow (provisional) reversal within 5 calendar \
+days of receiving the customer's notification."""
+source = "rbi_2026_amendment"
+paragraph = "76R"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.rejection_reasons"
+regime = "rbi_2026"
+title = "A rejection must give reasons"
+summary = "If the bank rejects a complaint, it must give the reason and supporting details."
+source = "rbi_2026_amendment"
+paragraph = "76S"
+verified_on = 2026-12-12
+
+# ---------------------------------------------------------------- compensation for small-value fraud
+
+[[card]]
+id = "rbi2026.compensation"
+regime = "rbi_2026"
+title = "One-time compensation for small-value fraud"
+summary = """\
+Who: an individual (including a sole proprietor) who is a bona fide victim of a fraudulent transaction in a \
+customer-negligence case, with a gross loss of up to ₹50,000. \
+How much: 85% of the net loss (after any recoveries) or ₹25,000, whichever is lower. \
+Conditions: reported on cybercrime.gov.in or 1930 AND to the bank within 5 calendar days of the fraud; the bank's \
+internal process accepts the loss as bona fide; once in a lifetime (for a joint account, only one holder can claim). \
+The bank provides the application form and pays within 5 calendar days of receiving it."""
+source = "rbi_2026_amendment"
+paragraph = "76T"
+verified_on = 2026-12-12
+
+[[card]]
+id = "rbi2026.compensation_period"
+regime = "rbi_2026"
+title = "How long the compensation scheme runs"
+summary = "The compensation scheme covers frauds occurring up to one year from 1 January 2027."
+source = "rbi_2026_amendment"
+paragraph = "76U"
+verified_on = 2026-12-12
