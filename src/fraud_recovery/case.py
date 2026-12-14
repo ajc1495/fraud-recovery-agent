@@ -1,0 +1,152 @@
+"""The case the agent is working on: the facts recorded so far, and today's date.
+
+A conversation starts with no facts at all, but `CaseFacts` needs at least the transaction date
+and the amount lost. So a case keeps the facts it knows as a plain dict, and builds `CaseFacts`
+from it once the required ones are there.
+
+Every update is checked before it is saved, and a rejected update changes nothing. That matters
+because updates come from the model: a wrong or inconsistent fact must be refused with a reason
+the model can act on (ask the victim again), never half-applied.
+
+For now the case lives in memory. Next it moves into a database, because in this design the
+database, not the chat history, is the agent's memory.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from fraud_recovery.deadlines import BankOutcome, CaseFacts
+from fraud_recovery.regime import Regime, regime_for
+
+REQUIRED_FACTS = ("transaction_date", "gross_loss_inr")
+
+
+# This is also the input of the record_facts tool. Its docstring and field descriptions end up
+# in the JSON Schema the model sees, so they are written for the model: they are instructions.
+class FactsUpdate(BaseModel):
+    """Facts about the case. Give only the ones you learned."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    transaction_date: date | None = Field(
+        default=None,
+        description="Date in India (YYYY-MM-DD) of the first fraudulent transaction",
+    )
+    gross_loss_inr: Decimal | None = Field(
+        default=None, gt=0, description="Total amount taken by the fraud, in rupees"
+    )
+    recovered_inr: Decimal | None = Field(
+        default=None, ge=0, description="Amount already returned to the victim, in rupees"
+    )
+    cross_border: bool | None = Field(
+        default=None, description="True if any transaction went to a merchant or account abroad"
+    )
+    credit_card: bool | None = Field(
+        default=None, description="True if the money was taken through a credit card"
+    )
+    victim_is_individual: bool | None = Field(
+        default=None,
+        description="True for an individual or a sole proprietor; false for a company or firm",
+    )
+    compensation_claimed_before: bool | None = Field(
+        default=None,
+        description="True if the victim has claimed RBI's fraud compensation before (any bank)",
+    )
+    reported_to_bank_on: date | None = Field(
+        default=None, description="Date the fraud was reported to the bank"
+    )
+    bank_complaint_number: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="The complaint or reference number the bank gave",
+    )
+    reported_to_ncrp_on: date | None = Field(
+        default=None,
+        description="Date the fraud was reported on cybercrime.gov.in or the 1930 helpline",
+    )
+    compensation_applied_on: date | None = Field(
+        default=None, description="Date the victim applied to the bank for compensation"
+    )
+    compensation_received_on: date | None = Field(
+        default=None, description="Date the compensation was paid"
+    )
+    bank_replied_on: date | None = Field(
+        default=None, description="Date of the bank's final reply to the fraud complaint"
+    )
+    bank_outcome: BankOutcome | None = Field(
+        default=None, description="What the bank's final reply said"
+    )
+    ombudsman_filed_on: date | None = Field(
+        default=None, description="Date a complaint was filed with the RBI Ombudsman"
+    )
+
+
+class FactsRejected(ValueError):
+    """An update was refused; the message says why, in words the model can pass on."""
+
+
+@dataclass
+class Case:
+    today: date
+    known: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def facts(self) -> CaseFacts | None:
+        """The full, validated facts, or None while a required fact is still missing."""
+        if self.missing():
+            return None
+        return CaseFacts.model_validate(self.known)
+
+    @property
+    def regime(self) -> Regime | None:
+        when = self.known.get("transaction_date")
+        return regime_for(when) if when is not None else None
+
+    def missing(self) -> list[str]:
+        """The required facts we don't have yet."""
+        return [name for name in REQUIRED_FACTS if name not in self.known]
+
+    def record(self, update: Mapping[str, Any] | FactsUpdate) -> list[str]:
+        """Merge new facts into the case and return the names that were given.
+
+        A value of None removes that fact (a correction). Raises FactsRejected, and changes
+        nothing, if a value is invalid or the facts would no longer fit together.
+        """
+        try:
+            checked = FactsUpdate.model_validate(update)
+        except ValidationError as error:
+            raise FactsRejected(_explain(error)) from None
+        given = checked.model_dump(exclude_unset=True)  # only the fields actually passed
+        if not given:
+            raise FactsRejected("no facts were given")
+
+        merged = {**self.known, **given}
+        merged = {name: value for name, value in merged.items() if value is not None}
+        for name, value in merged.items():
+            if isinstance(value, date) and value > self.today:
+                raise FactsRejected(f"{name} ({value}) is after today ({self.today})")
+        if all(name in merged for name in REQUIRED_FACTS):
+            # The cross-checks (dates in order, steps that need earlier steps, amounts) live in
+            # CaseFacts, so they run as soon as the required facts are known.
+            try:
+                CaseFacts.model_validate(merged)
+            except ValidationError as error:
+                raise FactsRejected(_explain(error)) from None
+        self.known = merged
+        return list(given)
+
+
+def _explain(error: ValidationError) -> str:
+    """Pydantic's errors as one short line, without its links and input dumps."""
+    parts = []
+    for item in error.errors(include_url=False, include_input=False):
+        where = ".".join(str(part) for part in item["loc"])
+        message = item["msg"].removeprefix("Value error, ")
+        parts.append(f"{where}: {message}" if where else message)
+    return "; ".join(parts)

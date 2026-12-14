@@ -1,0 +1,233 @@
+"""The tool registry (never raises, readable errors) and each of the first tools."""
+
+import json
+import logging
+from datetime import date
+from decimal import Decimal
+
+import pytest
+from pydantic import BaseModel
+
+from fraud_recovery.case import Case
+from fraud_recovery.contacts import load_contact_book
+from fraud_recovery.deadlines import BankOutcome
+from fraud_recovery.llm import ToolCall
+from fraud_recovery.rules import load_rule_book
+from fraud_recovery.tools import (
+    NoArgs,
+    Tool,
+    ToolError,
+    ToolRegistry,
+    default_registry,
+    lean_schema,
+)
+
+TODAY = date(2027, 1, 4)
+FRAUD = date(2027, 1, 3)
+OLDER_FRAUD = date(2026, 12, 20)
+
+
+def new_case(**known) -> Case:
+    return Case(today=TODAY, known=known)
+
+
+def known_case(transaction_date: date = FRAUD, loss: int = 40_000) -> Case:
+    return new_case(transaction_date=transaction_date, gross_loss_inr=Decimal(loss))
+
+
+def run(case: Case, name: str, **arguments):
+    """Call a tool through the registry, as the agent loop does."""
+    return default_registry().execute(ToolCall(id="c1", name=name, arguments=arguments), case)
+
+
+def run_ok(case: Case, name: str, **arguments) -> dict:
+    result = run(case, name, **arguments)
+    assert not result.is_error, result.content
+    return json.loads(result.content)
+
+
+# ------------------------------------------------------------------------------- the registry
+
+
+def test_tool_names_must_be_unique():
+    tool = Tool("x", "x", NoArgs, lambda case, args: "ok")
+    with pytest.raises(ValueError, match="duplicate"):
+        ToolRegistry([tool, tool])
+
+
+def test_an_unknown_tool_is_an_error_listing_the_real_ones():
+    result = run(new_case(), "send_email")
+    assert result.is_error
+    assert "Unknown tool 'send_email'" in result.content
+    assert "record_facts" in result.content
+    assert result.tool_call_id == "c1"
+
+
+def test_bad_arguments_are_explained():
+    result = run(new_case(), "record_facts", gross_loss_inr="a lot")
+    assert result.is_error
+    assert result.content.startswith("Invalid arguments for record_facts: gross_loss_inr")
+
+
+def test_unexpected_arguments_are_refused():
+    result = run(known_case(), "get_action_plan", hurry=True)
+    assert result.is_error and "hurry" in result.content
+
+
+def test_a_tool_error_reaches_the_model_word_for_word():
+    def refuse(case, args):
+        raise ToolError("ask the victim first")
+
+    registry = ToolRegistry([Tool("t", "t", NoArgs, refuse)])
+    result = registry.execute(ToolCall(id="c9", name="t"), new_case())
+    assert result.is_error and result.content == "ask the victim first"
+
+
+def test_a_crash_is_logged_but_not_shown_to_the_model(caplog):
+    def crash(case, args):
+        raise RuntimeError("secret internals")
+
+    registry = ToolRegistry([Tool("t", "t", NoArgs, crash)])
+    with caplog.at_level(logging.ERROR):
+        result = registry.execute(ToolCall(id="c9", name="t"), new_case())
+    assert result.is_error and "internal error" in result.content
+    assert "secret internals" not in result.content
+    assert "secret internals" in caplog.text
+
+
+def test_results_are_json_with_readable_rupees():
+    result = run(known_case(), "check_compensation")
+    assert "₹25,000" in result.content  # not "₹"
+    json.loads(result.content)
+
+
+def test_there_is_no_tool_that_sends_anything():
+    # Outward-facing steps go through the approval gate, never straight from the model.
+    for name in default_registry().names:
+        assert not any(word in name for word in ("send", "email", "submit", "file_"))
+
+
+# --------------------------------------------------------------------------- the tool schemas
+
+
+class _Example(BaseModel):
+    title: str  # a field that happens to be called "title" must survive
+    outcome: BankOutcome
+
+
+def test_lean_schema_drops_titles_and_inlines_definitions():
+    schema = lean_schema(_Example.model_json_schema())
+    text = json.dumps(schema)
+    assert "$ref" not in text and "$defs" not in text
+    assert set(schema["properties"]) == {"title", "outcome"}
+    assert "title" not in schema and "title" not in schema["properties"]["title"]
+    assert schema["properties"]["outcome"]["enum"] == ["full_refund", "partial_refund", "rejected"]
+
+
+def test_every_tool_has_a_lean_object_schema():
+    for spec in default_registry().specs():
+        assert spec.input_schema["type"] == "object"
+        assert spec.input_schema.get("additionalProperties") is False
+        assert "$defs" not in json.dumps(spec.input_schema)
+        assert spec.description
+
+
+# ---------------------------------------------------------------------------------- the tools
+
+
+def test_get_case_shows_what_is_missing():
+    assert run_ok(new_case(), "get_case") == {
+        "today": "2027-01-04",
+        "facts": {},
+        "still_needed": ["transaction_date", "gross_loss_inr"],
+        "rules": None,
+    }
+
+
+def test_record_facts_saves_and_names_the_rules():
+    case = new_case()
+    out = run_ok(case, "record_facts", transaction_date="2027-01-03", gross_loss_inr=40000)
+    assert out["saved"] == ["transaction_date", "gross_loss_inr"]
+    assert out["still_needed"] == []
+    assert out["rules"].startswith("RBI 2026 rules")
+    assert case.facts is not None
+
+
+def test_record_facts_refuses_inconsistent_facts():
+    case = known_case()
+    result = run(case, "record_facts", reported_to_bank_on="2027-01-01")
+    assert result.is_error
+    assert result.content.startswith("Nothing was saved:")
+    assert "reported_to_bank_on" not in case.known
+
+
+def test_the_plan_needs_the_required_facts_first():
+    result = run(new_case(transaction_date=FRAUD), "get_action_plan")
+    assert result.is_error
+    assert "Still needed: gross_loss_inr" in result.content
+
+
+def test_the_plan_resolves_citations_and_contacts():
+    out = run_ok(known_case(), "get_action_plan")
+    actions = out["actions"]
+    assert actions[0]["step"] == "report_to_bank" and actions[0]["status"] == "todo"
+    assert actions[0]["due"] == "2027-01-07"
+    rules = load_rule_book()
+    book = load_contact_book()
+    for action in actions:
+        for citation in action["citations"]:
+            assert citation["citation"] == rules.citation(citation["rule_id"])
+        for contact in action["contacts"]:
+            # Only allowlisted contacts, with their real values, ever reach the model.
+            assert book.contact(contact["contact_id"]).value == contact["value"]
+
+
+def test_compensation_for_a_2027_fraud():
+    out = run_ok(known_case(), "check_compensation")
+    assert out["status"] == "possible"
+    assert out["estimate"] == "₹25,000"  # 85% of ₹40,000 is more than the ₹25,000 cap
+    assert {c["rule_id"] for c in out["citations"]} == {
+        "rbi2026.compensation",
+        "rbi2026.compensation_period",
+    }
+
+
+def test_no_compensation_under_the_older_rules():
+    result = run(known_case(OLDER_FRAUD), "check_compensation")
+    assert result.is_error and "older rules" in result.content
+
+
+def ids(out: dict) -> list[str]:
+    return [item["rule_id"] for item in out["results"]]
+
+
+def test_search_rules_ranks_title_matches_first():
+    assert ids(run_ok(known_case(), "search_rules", query="compensation", limit=2)) == [
+        "rbi2026.compensation",
+        "rbi2026.compensation_period",
+    ]
+    found = run_ok(known_case(), "search_rules", query="ombudsman 90 days to file")
+    assert ids(found)[0] == "rbios2026.filing_window"
+
+
+def test_search_rules_keeps_to_the_case_rules():
+    older = ids(run_ok(known_case(OLDER_FRAUD), "search_rules", query="zero liability"))
+    assert older and not any(rule_id.startswith("rbi2026.") for rule_id in older)
+    newer = ids(run_ok(known_case(), "search_rules", query="zero liability"))
+    assert newer and not any(rule_id.startswith("rbi2017.") for rule_id in newer)
+
+
+def test_search_rules_returns_citations_and_can_find_nothing():
+    out = run_ok(known_case(), "search_rules", query="police case")
+    first = out["results"][0]
+    assert first["citation"] == load_rule_book().citation(first["rule_id"])
+    assert run_ok(known_case(), "search_rules", query="xyzzy") == {"results": []}
+
+
+def test_official_contacts_all_or_by_id():
+    everything = run_ok(new_case(), "get_official_contacts")["contacts"]
+    assert {c["contact_id"] for c in everything} == set(load_contact_book().contacts)
+    one = run_ok(new_case(), "get_official_contacts", contact_ids=["ncrp_helpline"])
+    assert one["contacts"][0]["value"] == "1930"
+    result = run(new_case(), "get_official_contacts", contact_ids=["bank_helpline"])
+    assert result.is_error and "Unknown contact ids: bank_helpline" in result.content
