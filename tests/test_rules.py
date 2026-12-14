@@ -31,6 +31,8 @@ def test_shipped_rule_book_loads_and_is_valid():
     for card_id, rule in book.cards.items():
         if card_id.startswith("rbi2026."):
             assert rule.regime is Regime.RBI_2026
+        elif card_id.startswith("rbi2017."):
+            assert rule.regime is Regime.RBI_2017
         else:  # the Ombudsman Scheme applies whatever the transaction date
             assert card_id.startswith("rbios2026.") and rule.regime is None
 
