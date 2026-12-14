@@ -16,13 +16,16 @@ from fraud_recovery.regime import Regime
 
 
 class Source(BaseModel):
-    """A primary source document, such as an RBI notification."""
+    """A source document, such as an RBI notification or RBI's official FAQs."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     title: str
     reference: str
     url: HttpUrl
+    part_label: str = Field(
+        default="para", description="How its parts are named in citations; '' for none"
+    )
 
 
 class RuleCard(BaseModel):
@@ -31,7 +34,11 @@ class RuleCard(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str = Field(pattern=r"^[a-z0-9]+\.[a-z0-9_]+$")
-    regime: Regime
+    regime: Regime | None = Field(
+        default=None,
+        description="The liability regime the rule belongs to; None if it applies to every case "
+        "(for example, the RBI Ombudsman Scheme)",
+    )
     title: str
     summary: str
     quote: str | None = None
@@ -55,7 +62,9 @@ class RuleBook(BaseModel):
     def citation(self, card_id: str) -> str:
         """A short human-readable citation, e.g. '<source title>, para 76M'."""
         card = self.card(card_id)
-        return f"{self.sources[card.source].title}, para {card.paragraph}"
+        source = self.sources[card.source]
+        label = f"{source.part_label} " if source.part_label else ""
+        return f"{source.title}, {label}{card.paragraph}"
 
 
 def parse_rule_book(text: str) -> RuleBook:

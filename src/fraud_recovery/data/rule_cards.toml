@@ -10,6 +10,20 @@ title = "RBI (Commercial Banks – Responsible Business Conduct) Third Amendment
 reference = "RBI/2026-27/167, DOR.MCS.REC.No.130/01-01-032/2026-27, dated 24 June 2026"
 url = "https://rbi.org.in/Scripts/NotificationUser.aspx?Id=13543&Mode=0"
 
+# The Ombudsman cards below cite RBI's own FAQs on the scheme, because the scheme PDF could not be
+# fetched automatically. The FAQs say they can't be quoted in legal proceedings, so complaint drafts
+# must not cite them. To do: re-verify these cards against the scheme text and cite its clauses.
+[source.rbi_ios_2026_press]
+title = "RBI press release on the Reserve Bank - Integrated Ombudsman Scheme, 2026"
+reference = "Press Release: 2025-2026/1936, dated 16 January 2026"
+url = "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62052"
+
+[source.rbi_ios_2026_faq]
+title = "RBI FAQs on the Reserve Bank - Integrated Ombudsman Scheme, 2026"
+reference = "RBI Frequently Asked Questions, scheme in force from 1 July 2026"
+url = "https://www.rbi.org.in/commonman/Upload/English/FAQs/PDFs/RBIOS01072026.pdf"
+part_label = ""
+
 # ---------------------------------------------------------------- scope and definitions
 
 [[card]]
@@ -238,3 +252,165 @@ summary = "The compensation scheme covers frauds occurring up to one year from 1
 source = "rbi_2026_amendment"
 paragraph = "76U"
 verified_on = 2026-12-12
+
+# ---------------------------------------------------------------- escalation: RBI Ombudsman (any regime)
+
+[[card]]
+id = "rbios2026.in_force"
+title = "The Ombudsman Scheme, 2026 is in force"
+summary = """\
+The Reserve Bank - Integrated Ombudsman Scheme, 2026 replaced the 2021 scheme from 1 July 2026. It applies to \
+complaints about any transaction date, so it covers cases under both the old and the new liability rules."""
+quote = "The revised Scheme that will come into force from July 01, 2026"
+source = "rbi_ios_2026_press"
+paragraph = "3"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.covered_entities"
+title = "Which banks and companies the Ombudsman covers"
+summary = """\
+All commercial banks, regional rural banks, state and central co-operative banks, scheduled urban co-operative \
+banks and larger non-scheduled ones (deposits of ₹50 crore or more); NBFCs that take deposits, or that deal with \
+customers and have assets of ₹100 crore or more (some kinds of NBFC are excluded); non-bank prepaid payment \
+instrument (wallet) issuers; and credit information companies."""
+source = "rbi_ios_2026_faq"
+paragraph = "Q13"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.approach_bank_first"
+title = "Complain to the bank first"
+summary = """\
+Before going to the Ombudsman, the customer must complain to the bank and keep proof of that complaint (such as \
+the complaint number and a copy of the complaint)."""
+quote = "The complainant must first approach the concerned Regulated Entity."
+source = "rbi_ios_2026_faq"
+paragraph = "Q16, Q17"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.when_to_file"
+title = "When the Ombudsman can be approached"
+summary = """\
+The customer can complain to the Ombudsman if the bank has not replied within 30 days, or within the time set \
+by RBI, NPCI or card-network rules if that is longer (45 or 60 days for fraud complaints under the 2026 rules), \
+or as soon as the bank replies if the customer is not satisfied with the reply. A complaint filed earlier is not \
+maintainable."""
+quote = "has not received any reply within 30 days or within the time specified by RBI, NPCI or Card Network guidelines, if any, whichever is higher"
+source = "rbi_ios_2026_faq"
+paragraph = "Q17"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.filing_window"
+title = "90 days to file with the Ombudsman"
+summary = """\
+The complaint must reach the Ombudsman within 90 days of the later of: the date the bank's time to reply ran out, \
+or the date of the bank's last communication. The complaint to the bank must also have been made within the \
+limitation period under the Limitation Act, 1963."""
+quote = "within 90 days from the date on which the above timeline expires or the date of the last communication from the concerned Regulated Entity, whichever is later"
+source = "rbi_ios_2026_faq"
+paragraph = "Q17"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.not_maintainable"
+title = "Complaints the Ombudsman will not take up"
+summary = """\
+Among others: the bank was not approached first, the complaint is filed too early or after the 90-day window, \
+the same grievance is already with the Ombudsman or decided on merits by a court, tribunal or arbitrator, the \
+details are incomplete, the complaint is abusive or frivolous, or it is filed through an advocate who is not \
+the aggrieved person (Clause 10 of the Scheme)."""
+source = "rbi_ios_2026_faq"
+paragraph = "Q16, Q20"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.police_case_no_bar"
+title = "A police complaint does not block an Ombudsman complaint"
+summary = """\
+A police investigation or criminal case about the fraud is not treated as the same grievance, so reporting to \
+the police or the cybercrime portal does not stop the customer from complaining to the Ombudsman."""
+quote = "police investigation initiated in a criminal offence are not treated as the same grievance for this purpose"
+source = "rbi_ios_2026_faq"
+paragraph = "Q16"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.how_to_file"
+title = "How to file with the Ombudsman"
+summary = """\
+Online on the Complaint Management System (cms.rbi.org.in), by email to crpc@rbi.org.in, or by post with a \
+signed complaint form to the Centralised Receipt and Processing Centre in Chandigarh. The customer can file \
+personally or through an authorised representative. Complaints can't be filed by phone."""
+source = "rbi_ios_2026_faq"
+paragraph = "Q9, Q11, Q20"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.contact_centre"
+title = "RBI contact centre 14448"
+summary = """\
+Toll-free 14448 gives information on the complaint process and complaint status: a recorded service 24x7, and \
+staff from 8 am to 10 pm, Monday to Saturday except national holidays, in English, Hindi and ten regional \
+languages. It can't take complaints."""
+quote = "Complaints cannot be filed directly through the Contact Center."
+source = "rbi_ios_2026_faq"
+paragraph = "Q10, Q11"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.required_details"
+title = "What an Ombudsman complaint needs"
+summary = """\
+Name, mobile number, email if any and postal address; the bank's name and branch; the bank complaint number and \
+date with a copy of that complaint; account, card and transaction details; the bank's reply, if any; the full \
+facts, the loss and the relief sought; and supporting documents."""
+source = "rbi_ios_2026_faq"
+paragraph = "Q18"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.free_of_cost"
+title = "Filing with the Ombudsman is free"
+summary = """\
+There is no fee to file or resolve a complaint, and the customer doesn't need any third-party agency to file it."""
+quote = "Complainants need not approach any third-party agency or pay any fee to file a complaint with the RBI Ombudsman."
+source = "rbi_ios_2026_faq"
+paragraph = "Q21"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.compensation_limits"
+title = "What the Ombudsman can award"
+summary = """\
+There is no limit on the disputed amount. On top of it, the Ombudsman can award up to ₹30 lakh for consequential \
+loss and up to ₹3 lakh for loss of time, expenses, and harassment or mental anguish."""
+quote = "the RBI Ombudsman has the power to provide compensation up to Rs 30 lakh"
+source = "rbi_ios_2026_faq"
+paragraph = "Q22, Q23"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.outcomes"
+title = "How the Ombudsman resolves a complaint"
+summary = """\
+The Ombudsman sends a maintainable complaint to the bank for its response, then resolves it by settlement \
+(facilitation or conciliation), by an Award if it finds deficiency in service, or by rejection with reasons. \
+Both sides are heard before an Award."""
+source = "rbi_ios_2026_faq"
+paragraph = "Q24, Q28"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbios2026.award_and_appeal"
+title = "Accepting an Award, or appealing"
+summary = """\
+To accept an Award, the customer sends the bank a letter of acceptance within 30 days of receiving it; the bank \
+must then comply within 30 days. A customer unhappy with an Award can appeal to the Appellate Authority within \
+30 days of receiving it, extendable by up to 30 days for sufficient reason. Only Awards can be appealed."""
+quote = "may file an appeal before the Appellate Authority within 30 days from the date of receipt of the Award"
+source = "rbi_ios_2026_faq"
+paragraph = "Q29, Q31, Q32"
+verified_on = 2026-12-14
