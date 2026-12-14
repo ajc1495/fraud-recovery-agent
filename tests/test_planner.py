@@ -66,8 +66,9 @@ def test_minute_one_report_to_bank_and_1930_by_the_deadline():
     assert "by 14 Mar 2027" in bank.detail
     assert "Never use a number from a web search" in bank.detail
     assert ncrp.contact_ids == ("ncrp_helpline", "ncrp_portal")
-    assert "To keep compensation open" in ncrp.detail
+    assert "To keep the compensation option open (it applies only if" in ncrp.detail
     assert "₹25,000, the maximum" in compensation.detail  # 85% of 38,000 is 32,300
+    assert "the bank has 5 calendar days to pay you" in compensation.detail
 
 
 def test_on_the_looser_last_day_we_say_report_today():
@@ -105,9 +106,9 @@ def test_compensation_estimate_uses_the_net_loss():
 def test_after_reporting_the_checklist_moves_on():
     actions = plan_actions(reported(), today=date(2027, 3, 12))
     assert summary(actions) == [
-        (K.CLAIM_COMPENSATION, S.TODO),
         (K.BANK_RESOLUTION, S.WAITING),
         (K.ESCALATE_TO_OMBUDSMAN, S.NOT_YET),
+        (K.CLAIM_COMPENSATION, S.NOT_YET),
         (K.REPORT_TO_BANK, S.DONE),
         (K.REPORT_TO_NCRP, S.DONE),
         (K.GET_COMPLAINT_NUMBER, S.DONE),
@@ -118,6 +119,24 @@ def test_after_reporting_the_checklist_moves_on():
     ombudsman = by_kind(actions)[K.ESCALATE_TO_OMBUDSMAN]
     assert ombudsman.available_from == date(2027, 4, 26)
     assert ombudsman.due == date(2027, 7, 22)
+
+
+def test_compensation_waits_for_the_banks_reply():
+    # Seen live: with this step as "todo", the model told a victim who wasn't at fault to ask
+    # for the compensation form now. It only applies if the bank finds the victim negligent.
+    compensation = by_kind(plan_actions(reported(), today=date(2027, 3, 12)))[K.CLAIM_COMPENSATION]
+    assert compensation.status is S.NOT_YET
+    assert compensation.detail.startswith("Only after the bank's reply.")
+    assert "If you weren't at fault, you get the full amount back instead" in compensation.detail
+    assert "rbi2026.zero_liability_third_party" in compensation.rule_ids
+
+
+@pytest.mark.parametrize("outcome", [BankOutcome.REJECTED, BankOutcome.PARTIAL_REFUND])
+def test_compensation_is_a_todo_once_the_bank_refuses_a_full_refund(outcome):
+    case = reported(bank_replied_on=date(2027, 4, 5), bank_outcome=outcome)
+    compensation = by_kind(plan_actions(case, today=date(2027, 4, 5)))[K.CLAIM_COMPENSATION]
+    assert compensation.status is S.TODO
+    assert compensation.detail.startswith("If the bank didn't refund you in full")
 
 
 def test_missing_complaint_number_becomes_a_todo():

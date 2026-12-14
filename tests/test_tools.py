@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 from pydantic import BaseModel
 
-from fraud_recovery.case import Case
+from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import BankOutcome
 from fraud_recovery.llm import ToolCall
@@ -193,12 +193,36 @@ def test_the_plan_resolves_citations_and_contacts():
 
 def test_compensation_for_a_2027_fraud():
     out = run_ok(known_case(), "check_compensation")
+    # The condition comes first: seen live, "eligible" alone read as "you'll get ₹25,000".
+    assert next(iter(out)) == "applies_only_if"
+    assert "negligence" in out["applies_only_if"]
+    assert "gets the full amount back" in out["applies_only_if"]
     assert out["status"] == "possible"
     assert out["estimate"] == "₹25,000"  # 85% of ₹40,000 is more than the ₹25,000 cap
     assert {c["rule_id"] for c in out["citations"]} == {
         "rbi2026.compensation",
         "rbi2026.compensation_period",
+        "rbi2026.customer_negligence_liability",
+        "rbi2026.zero_liability_bank_negligence",
+        "rbi2026.zero_liability_third_party",
     }
+    # Seen live: "never claimed before" was said but not saved, so it stayed open.
+    assert "save it with record_facts" in out["next"]
+
+
+def test_compensation_without_open_points_has_no_next_hint():
+    case = known_case()
+    case.record(
+        FactsUpdate(
+            compensation_claimed_before=False,
+            victim_is_individual=True,
+            reported_to_bank_on=TODAY,
+            reported_to_ncrp_on=TODAY,
+        )
+    )
+    out = run_ok(case, "check_compensation")
+    assert out["status"] == "eligible"
+    assert "next" not in out
 
 
 def test_no_compensation_under_the_older_rules():

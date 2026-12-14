@@ -225,7 +225,11 @@ def _report_to_ncrp(facts: CaseFacts, deadline: Deadline | None, today: date) ->
             kind=kind,
             status=ActionStatus.TODO,
             title=title,
-            detail=f"{detail} To keep compensation open, report here {_when(deadline, today)}.",
+            # "Compensation", not "full refund": the model once merged the two conditions.
+            detail=(
+                f"{detail} To keep the compensation option open (it applies only if the bank "
+                f"finds you negligent), report here {_when(deadline, today)}."
+            ),
             due=deadline.due,
             latest_possible=deadline.latest_possible,
             rule_ids=rules + deadline.rule_ids,
@@ -298,11 +302,13 @@ def _claim_compensation(facts: CaseFacts, today: date) -> Action | None:
         amount = f"{format_inr(COMPENSATION_CAP)}, the maximum (85% of your net loss is more)"
     else:
         amount = f"about {format_inr(eligibility.estimate_inr)} (85% of your net loss)"
+    # Say plainly who has the 5 days: in a live test the model turned "the bank must pay within
+    # 5 calendar days of receiving it" into a 5-day deadline for the victim.
     what = (
-        "If the bank finds you were negligent (for example, an OTP or PIN was shared), you can "
-        f"claim one-time compensation of {amount}. Ask the bank for the application form; the "
-        "bank must pay within 5 calendar days of receiving it."
+        f"you can claim one-time compensation of {amount}. Ask the bank for the application "
+        "form. Once the bank receives it, the bank has 5 calendar days to pay you."
     )
+    if_negligent = "If the bank finds you were negligent (for example, an OTP or PIN was shared)"
     title = "Claim one-time compensation if the bank says you were negligent"
     both_reported = facts.reported_to_bank_on is not None and facts.reported_to_ncrp_on is not None
     if not both_reported:
@@ -310,13 +316,43 @@ def _claim_compensation(facts: CaseFacts, today: date) -> Action | None:
             kind=kind,
             status=ActionStatus.NOT_YET,
             title=title,
-            detail=f"{what} First: " + "; ".join(eligibility.reasons) + ".",
+            detail=f"{if_negligent}, {what} First: " + "; ".join(eligibility.reasons) + ".",
             rule_ids=rules,
         )
-    detail = what
-    if eligibility.reasons:
-        detail += " Note: " + "; ".join(eligibility.reasons) + "."
-    return Action(kind=kind, status=ActionStatus.TODO, title=title, detail=detail, rule_ids=rules)
+    note = (" Note: " + "; ".join(eligibility.reasons) + ".") if eligibility.reasons else ""
+    if facts.bank_outcome is None:
+        # Compensation is only for a negligence case, and only the bank's reply says whether this
+        # is one. A "todo" here made the model send a victim who wasn't at fault to ask for the
+        # compensation form, as if it replaced the full refund.
+        return Action(
+            kind=kind,
+            status=ActionStatus.NOT_YET,
+            title=title,
+            detail=(
+                f"Only after the bank's reply. {if_negligent} and so doesn't refund you in full, "
+                f"{what} If you weren't at fault, you get the full amount back instead and don't "
+                f"need this.{note}"
+            ),
+            rule_ids=rules + _ZERO_LIABILITY_RULES,
+        )
+    # The bank refunded only part of the loss, or rejected the claim.
+    return Action(
+        kind=kind,
+        status=ActionStatus.TODO,
+        title=title,
+        detail=(
+            f"If the bank didn't refund you in full because it found you negligent, {what}{note}"
+        ),
+        rule_ids=rules,
+    )
+
+
+# For a victim who wasn't negligent: the bank was at fault (76L), or a third party was and the
+# fraud was reported in time (76M).
+_ZERO_LIABILITY_RULES = (
+    "rbi2026.zero_liability_bank_negligence",
+    "rbi2026.zero_liability_third_party",
+)
 
 
 _OUTCOME_TEXT = {

@@ -219,15 +219,41 @@ def check_compensation(case: Case, args: NoArgs) -> dict[str, object]:
         )
     result = compensation_eligibility(facts, case.today)
     rules = load_rule_book()
-    return {
+    rule_ids = (*result.rule_ids, *_LIABILITY_RULES)
+    out: dict[str, object] = {
+        # First, so the model reads the condition before the status. In a live test it told a
+        # victim who wasn't at fault "you are eligible" and to ask for the form right away.
+        "applies_only_if": COMPENSATION_CONDITION,
         "status": result.status,
         "reasons": result.reasons,
         "estimate": format_inr(result.estimate_inr) if result.estimate_inr is not None else None,
         "citations": [
-            {"rule_id": rule_id, "citation": rules.citation(rule_id)} for rule_id in result.rule_ids
+            {"rule_id": rule_id, "citation": rules.citation(rule_id)} for rule_id in rule_ids
         ],
         "note": "The bank makes the final decision.",
     }
+    if result.status == "possible":
+        # Seen live: the victim said "never claimed before", the model didn't save it, and this
+        # tool still listed it as open.
+        out["next"] = (
+            "If the victim already told you any of these, save it with record_facts and call "
+            "check_compensation again; otherwise ask the victim or tell them what to do."
+        )
+    return out
+
+
+COMPENSATION_CONDITION = (
+    "the bank finds the loss was due to the victim's negligence (for example, an OTP or PIN was "
+    "shared). A victim who wasn't negligent has zero liability instead and gets the full amount "
+    "back: always if the bank was at fault, and for a third-party fraud if it was reported to the "
+    "bank within 5 calendar days. Once the bank receives the compensation application form, the "
+    "bank has 5 calendar days to pay."
+)
+_LIABILITY_RULES = (
+    "rbi2026.customer_negligence_liability",
+    "rbi2026.zero_liability_bank_negligence",
+    "rbi2026.zero_liability_third_party",
+)
 
 
 class SearchRulesArgs(BaseModel):
@@ -345,7 +371,8 @@ def default_tools() -> list[Tool]:
         Tool(
             "check_compensation",
             "Whether the victim may get RBI's one-time compensation (frauds on or after "
-            "1 Jan 2027), the estimated amount, and what is still needed to qualify.",
+            "1 Jan 2027; only if the bank finds the victim negligent), the estimated amount, "
+            "and what is still needed to qualify.",
             NoArgs,
             check_compensation,
         ),
