@@ -172,6 +172,8 @@ def test_the_plan_needs_the_required_facts_first():
     result = run(new_case(transaction_date=FRAUD), "get_action_plan")
     assert result.is_error
     assert "Still needed: gross_loss_inr" in result.content
+    # Seen live: "Ask the victim" alone made the model re-ask facts the victim had just given.
+    assert "already gave them, save them with record_facts" in result.content
 
 
 def test_the_plan_resolves_citations_and_contacts():

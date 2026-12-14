@@ -153,7 +153,8 @@ def _require_facts(case: Case) -> CaseFacts:
     if facts is None:
         raise ToolError(
             f"Not enough facts yet. Still needed: {', '.join(case.missing())}. "
-            "Ask the victim, then call record_facts."
+            "If the victim already gave them, save them with record_facts now; "
+            "otherwise ask the victim."
         )
     return facts
 
