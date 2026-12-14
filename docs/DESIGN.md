@@ -175,9 +175,9 @@ Only code moves a case between stages, and only along allowed edges.
 
 | Component | What it does | LLM or code |
 |---|---|---|
-| **LLM interface** | Our own small, hand-built interface with interchangeable adapters: a fake model for tests (scripted replies, $0), Claude through the official SDK, and one adapter for OpenAI-style APIs (Groq, Gemini, local Ollama). Tool calls are converted to one internal format. Switching models is a config change | Code |
+| **LLM interface** ✅ (v0: fake model) | Our own small, hand-built interface with interchangeable adapters: a fake model for tests (scripted replies, $0), Claude through the official SDK, and one adapter for OpenAI-style APIs (Groq, Gemini, local Ollama). Tool calls are converted to one internal format. Switching models is a config change | Code |
 | **Case orchestrator** | Runs the state machine; for each turn, decides the stage, which tools the agent gets, and what context to load | Code |
-| **Agent loop** | Our own loop over the LLM API: call the model, run the requested tools, feed back results, repeat until it replies. Includes step limits, timeouts and a parallel tool executor | Code + LLM |
+| **Agent loop** ✅ (v0) | Our own loop over the LLM API: call the model, run the requested tools, feed back results, repeat until it replies. Includes step limits, timeouts and a safe fallback reply. Tools run one at a time in the order asked, because some write to the case; parallel execution can come later for slow, read-only tools | Code + LLM |
 | **Rules KB** ✅ | Rule cards curated from primary sources: id, plain-English summary, exact quote where available, source, paragraph, regime, date checked | Code (data) |
 | **Deadline engine** ✅ | From the facts and the regime: every deadline as an exact date, the compensation check, and the Ombudsman window. Older-rule working-day windows are explained, not computed | Code, unit-tested |
 | **Action planner** ✅ | From the facts, rules and deadlines: the victim's ordered checklist (to do, overdue, waiting, not yet, missed, done), each item with dates, rule citations and official contacts | Code |
@@ -192,10 +192,11 @@ Only code moves a case between stages, and only along allowed edges.
 | **Bank policy search (RAG)** | RBI's rules defer to "the bank's policy" in places (e.g. liability after 5 days, 76M; resolution time, 76Q), and every bank must publish its customer-protection policy (76A). We collect these policies and run **hybrid search** (keywords + embeddings, computed locally for free) so the agent can quote *the victim's own bank's* policy, with a citation | Code (retrieval) + LLM (reading) |
 | **MCP server** | Publishes the deterministic tools (deadlines, compensation check, rule cards, official contacts) over the Model Context Protocol, so **any** MCP-capable AI assistant can give correct RBI deadlines. Our own agent keeps calling the same functions in-process | Code |
 
-✅ = built (milestone M1).
+✅ = built (M1, and the first parts of M2).
 
-**Tools the agent can call (v1 draft):** `get_case`, `record_fact`, `extract_from_evidence`, `get_action_plan`, `search_rules`,
-`get_official_contact`, `draft_document`, `build_evidence_pack`, `propose_action`, `schedule_follow_up`, `mark_action_done`, `analyze_bank_reply`.
+**Tools the agent can call.** Built: `get_case`, `record_facts`, `get_action_plan`, `check_compensation`, `search_rules`,
+`get_official_contacts`. Still to come: `extract_from_evidence`, `draft_document`, `build_evidence_pack`, `propose_action`,
+`schedule_follow_up`, `mark_action_done`, `analyze_bank_reply`.
 There is deliberately **no** `send` tool: sending happens only through the approval gate. Each tool is a typed function with a Pydantic
 schema that never raises: errors come back as readable results the model can act on.
 
@@ -268,8 +269,8 @@ A small PDF library for the evidence pack (chosen in M3).
 | # | Milestone | Done when | Status |
 |---|---|---|---|
 | M0 | Repo setup | GitHub repo, project layout, tests and CI green | ✅ |
-| M1 | Rules + deadline core (no LLM) | Rule cards verified from primary sources; deadline engine, Ombudsman window and action planner fully tested for 2027+ frauds, escalation support for older ones; official-contacts allowlist | Almost done |
-| M2 | Agent v0 (command line) | Hand-built loop, tools, case store, safety gates v0, **outbox + approval gate**; **MCP server** for the deterministic tools; eval harness v0 (10 scenarios + user simulator, logging tool calls for tool-call accuracy) | |
+| M1 | Rules + deadline core (no LLM) | Rule cards verified from primary sources; deadline engine, Ombudsman window and action planner fully tested for 2027+ frauds, escalation support for older ones; official-contacts allowlist | ✅ |
+| M2 | Agent v0 (command line) | Hand-built loop, tools, case store, safety gates v0, **outbox + approval gate**; **MCP server** for the deterministic tools; eval harness v0 (10 scenarios + user simulator, logging tool calls for tool-call accuracy) | In progress |
 | M3 | Evidence, documents + bank policies | Quarantined screenshot extraction; drafted complaints with citations; **evidence pack PDF**; the Ombudsman complaint ready to send by email; banks' grievance contacts verified; extraction eval; **bank-policy RAG** (collect policies, chunk, hybrid search, retrieval eval) | |
 | M4 | Long-running cases | The scheduler **wakes the agent** on deadline days; it re-plans, prepares the next step and notifies the victim; reading pasted bank replies; escalation; the proactive-work eval on simulated case timelines | |
 | M5 | Product + deploy | Web UI with the approval screen, accounts, notifications (web push or email), the share-to-email flow for attachments, privacy hardening, Docker, deployed | |

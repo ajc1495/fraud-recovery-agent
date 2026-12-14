@@ -3,7 +3,7 @@
 An AI case agent for victims of digital banking fraud in India (UPI, cards, net banking). It tells them what to do, in what
 order and by when, prepares every complaint, and stays with the case until it closes.
 
-> **Status: early development (milestone M1 of 6).** Not ready for real cases yet. When it is, it will be
+> **Status: early development (milestone M2 of 6).** Not ready for real cases yet. When it is, it will be
 > assistance, not legal advice.
 
 ## Why
@@ -17,7 +17,7 @@ order and by when, prepares every complaint, and stays with the case until it cl
 
 ## What works so far
 
-The deterministic core that the agent will stand on. No LLM is involved yet.
+**The deterministic core** (milestone M1). No LLM is involved here.
 
 - **Rule cards** ([`rule_cards.toml`](src/fraud_recovery/data/rule_cards.toml)): RBI's 2026 fraud-liability rules, the
   older 2017 rules, and the RBI Ombudsman Scheme, 2026, in plain English, each tied to its source paragraph.
@@ -29,6 +29,16 @@ The deterministic core that the agent will stand on. No LLM is involved yet.
   addresses the product may show, with a check that rejects look-alikes.
 - **Action planner** ([`planner.py`](src/fraud_recovery/planner.py)): turns the facts of a case into the victim's
   ordered checklist (what to do now, what the bank owes and by when, what comes next) with rule citations.
+
+**The agent** (milestone M2, in progress). Tested with a scripted fake model so far; real models come next.
+
+- **LLM interface** ([`llm.py`](src/fraud_recovery/llm.py)): a small, provider-neutral message format, so any model can
+  be plugged in through an adapter.
+- **Tools** ([`tools.py`](src/fraud_recovery/tools.py)): record the case facts, get the action plan, check compensation,
+  search the rule cards, look up official contacts. A tool never crashes the agent: errors go back to the model as readable
+  results so it can correct itself.
+- **Agent loop** ([`agent.py`](src/fraud_recovery/agent.py)): written by hand, with no agent framework. It has a step limit,
+  timeouts, a safe fallback reply that still points to the official helpline, and a record of every tool call for evaluation.
 
 ## How it works (planned)
 
@@ -52,9 +62,9 @@ The full design is in [docs/DESIGN.md](docs/DESIGN.md).
 
 | Milestone | Scope |
 |---|---|
-| M0 | Repo setup |
-| M1 | Rules, deadline engine, official contacts and action planner |
-| M2 | Agent v0, with its tools also served over MCP |
+| M0 | Repo setup ✅ |
+| M1 | Rules, deadline engine, official contacts and action planner ✅ |
+| M2 | Agent v0, with its tools also served over MCP (in progress) |
 | M3 | Evidence, documents, and search over banks' own customer-protection policies |
 | M4 | Long-running cases |
 | M5 | Web app and deployment |
