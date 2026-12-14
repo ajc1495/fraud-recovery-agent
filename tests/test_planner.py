@@ -19,6 +19,8 @@ K = ActionKind
 S = ActionStatus
 FRAUD_DAY = date(2027, 3, 10)  # report by 14 Mar (strict) or 15 Mar (looser reading)
 REPORTED = date(2027, 3, 11)  # bank must resolve by 25 Apr; Ombudsman opens 26 Apr
+OLDER_FRAUD = date(2026, 12, 20)  # before 1 Jan 2027: the older rules
+OLDER_REPORTED = date(2026, 12, 21)  # bank must resolve by 21 Mar 2027; Ombudsman opens 22 Mar
 
 
 def facts(**overrides) -> CaseFacts:
@@ -225,6 +227,17 @@ SCENARIOS = [
     ),
     (reported(), date(2027, 7, 25)),
     (reported(ombudsman_filed_on=date(2027, 4, 27)), date(2027, 4, 27)),
+    (facts(transaction_date=OLDER_FRAUD), OLDER_FRAUD),
+    (
+        facts(
+            transaction_date=OLDER_FRAUD,
+            reported_to_bank_on=OLDER_REPORTED,
+            bank_replied_on=date(2027, 1, 15),
+            bank_outcome=BankOutcome.REJECTED,
+        ),
+        date(2027, 1, 15),
+    ),
+    (facts(transaction_date=OLDER_FRAUD, reported_to_bank_on=OLDER_REPORTED), date(2027, 3, 23)),
 ]
 
 
@@ -271,9 +284,39 @@ def test_planner_text_only_mentions_official_contacts():
                 assert contacts.match(number), number
 
 
-def test_old_regime_cases_are_refused():
-    with pytest.raises(ValueError, match="1 Jan 2027"):
-        plan_actions(facts(transaction_date=date(2026, 12, 31)), today=date(2027, 1, 1))
+def test_older_case_minute_one_explains_the_older_rules_without_a_date():
+    case = facts(transaction_date=OLDER_FRAUD)
+    actions = plan_actions(case, today=OLDER_FRAUD)
+    assert summary(actions) == [(K.REPORT_TO_BANK, S.TODO), (K.REPORT_TO_NCRP, S.TODO)]
+    bank, ncrp = actions
+    assert bank.due is None  # working days at the home branch: explained, not computed
+    assert "older RBI rules" in bank.detail
+    assert "3 working days" in bank.detail
+    assert "rbi2017.limited_liability" in bank.rule_ids
+    assert ncrp.due is None and ncrp.rule_ids == ()
+    assert "compensation" not in ncrp.detail  # the scheme starts with frauds on 1 Jan 2027
+
+
+def test_older_case_waits_90_days_then_escalates():
+    case = facts(
+        transaction_date=OLDER_FRAUD,
+        reported_to_bank_on=OLDER_REPORTED,
+        reported_to_ncrp_on=OLDER_REPORTED,
+        bank_complaint_number="FRD-9",
+        credit_card=True,
+    )
+    waiting = by_kind(plan_actions(case, today=date(2026, 12, 22)))
+    assert K.SHADOW_REVERSAL not in waiting  # 10 working days: explained in the text instead
+    assert K.CLAIM_COMPENSATION not in waiting
+    bank = waiting[K.BANK_RESOLUTION]
+    assert (bank.status, bank.due) == (S.WAITING, date(2027, 3, 21))
+    assert "(90 days)" in bank.detail and "10 working days" in bank.detail
+    assert waiting[K.ESCALATE_TO_OMBUDSMAN].available_from == date(2027, 3, 22)
+
+    late = by_kind(plan_actions(case, today=date(2027, 3, 22)))
+    assert late[K.BANK_RESOLUTION].status is S.OVERDUE
+    assert "older rules" in late[K.BANK_RESOLUTION].detail
+    assert late[K.ESCALATE_TO_OMBUDSMAN].status is S.TODO
 
 
 def test_today_cannot_be_before_the_fraud():

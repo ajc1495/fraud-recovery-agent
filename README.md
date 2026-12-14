@@ -19,10 +19,11 @@ order and by when, prepares every complaint, and stays with the case until it cl
 
 The deterministic core that the agent will stand on. No LLM is involved yet.
 
-- **Rule cards** ([`rule_cards.toml`](src/fraud_recovery/data/rule_cards.toml)): RBI's 2026 fraud-liability rules and
-  the RBI Ombudsman Scheme, 2026, in plain English, each tied to its source paragraph.
+- **Rule cards** ([`rule_cards.toml`](src/fraud_recovery/data/rule_cards.toml)): RBI's 2026 fraud-liability rules, the
+  older 2017 rules, and the RBI Ombudsman Scheme, 2026, in plain English, each tied to its source paragraph.
 - **Deadline engine** ([`deadlines.py`](src/fraud_recovery/deadlines.py)): every legal deadline in a case, the
-  compensation check, and the window for escalating to the RBI Ombudsman. Victim deadlines use the stricter way of
+  compensation check, and the window for escalating to the RBI Ombudsman. Frauds before 2027 fall under RBI's older rules
+  and get escalation support. Victim deadlines use the stricter way of
   counting days, so the victim is never told they are on time when they might not be.
 - **Official contacts** ([`contacts.toml`](src/fraud_recovery/data/contacts.toml)): the only numbers, websites and
   addresses the product may show, with a check that rejects look-alikes.
@@ -31,14 +32,19 @@ The deterministic core that the agent will stand on. No LLM is involved yet.
 
 ## How it works (planned)
 
+The full design is in [docs/DESIGN.md](docs/DESIGN.md).
+
 - **Urgent steps first**, questions later.
 - **The LLM proposes, the code disposes.** Deadlines, applicable rules and official contacts come from tested code and
   verified data, never from the model's memory.
-- **The victim stays in control.** The agent prepares each complaint and turns every submission into a one-tap step.
-  It never files anything on its own.
+- **The agent does everything up to the last tap.** It prepares every complaint ready to send (including the RBI Ombudsman
+  complaint, by email), wakes up on its own on deadline days to prepare the next step, reads the bank's replies and builds the
+  evidence pack. Nothing leaves the app without the victim's approval: the model can only *propose* an action, and code sends it
+  only after the victim approves that exact content.
 - **Safety:**
   - It never asks for OTPs or PINs.
   - It shows only verified official contacts.
+  - It has no "send" tool, so a prompt injection can at most create a proposal the victim sees.
   - It treats scam messages as untrusted data.
 - **Measured:** a scenario benchmark with a simulated victim, compared against a plain-chatbot baseline.
 

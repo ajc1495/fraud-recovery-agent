@@ -1,0 +1,320 @@
+# Design: fraud-recovery-agent
+
+A case agent for victims of digital banking fraud in India. This is a living document: it describes the plan, and parts that
+aren't built yet may still change. Last updated 14 December 2026.
+
+> **Words used in this doc:** the **user** means the **fraud victim** using the public app. We, the builders, never touch anyone's case.
+
+---
+
+## 1. The problem
+
+A person in India loses money to a UPI, card or net-banking fraud. To have any chance of getting it back, they must act
+**fast** across several separate channels: the **1930** helpline or **cybercrime.gov.in**, their **bank**, sometimes the **police**, and
+later the **RBI Ombudsman**. Then they must chase the case for weeks. Most victims panic, don't know the rules, miss deadlines
+and give up. Officials report recovery of only about 10% even in major cities ([Whalesbook](https://www.whalesbook.com/news/English/bankingfinance/India-Struggles-as-Digital-Fraud-Victims-See-Low-Recovery-Banks-Face-Pressure/69f4386608235f0c2a3e7a93)).
+India's fraud-reporting system has handled over 32.8 lakh complaints, as cited from MHA by [RTI Wiki](https://righttoinformation.wiki/_export/xhtml/recover-money-upi-fraud-2026), a secondary source.
+
+**Why now.** RBI's amended directions on fraudulent electronic banking transactions take effect for transactions on or after
+**1 January 2027** ([press release](https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=63011), [directions](https://rbi.org.in/Scripts/NotificationUser.aspx?Id=13543&Mode=0)).
+They create a **5-calendar-day window** that decides a lot, and a new **compensation scheme** that most victims will never hear about.
+An agent that makes sure nobody misses that window has clear, measurable value.
+
+**What exists:** guides, government portals, paid human drafting services, and RBI's planned chatbot for *its own* complaint
+system (ombudsman stage only). As of December 2026, no agent manages a victim's case end to end.
+
+## 2. Users and what success looks like
+
+- **User:** an individual (including sole proprietors) who lost money through an electronic banking transaction at an Indian bank.
+  They are stressed, often on a phone, and may write in Hinglish.
+- **Success for the user:** every applicable report is made **inside its deadline**, with a strong evidence pack and well-argued
+  complaints, and the case is escalated at the right time until it closes.
+- **Success for the project:** measured numbers on a scenario benchmark (section 8), a deployed product, and a write-up.
+
+## 3. Scope
+
+**v1 (what we build first)**
+- Fraud via UPI, debit/credit card or net banking at **commercial banks** (other bank types have sister directions; add after verifying them).
+- Transactions **on or after** 1 Jan 2027 (the 2026 rules) get full support. Transactions **before** it (the older rules) get escalation
+  support: report now, the bank's 90 days, and the Ombudsman.
+- Urgent first steps → intake → evidence pack → drafted complaints → deadline tracking → reading the bank's reply → escalation.
+- English replies; Hinglish input understood. A public web app, mobile-friendly, deployed for anyone to use.
+- **The agent does everything up to the last tap.** It does the work on its own; the victim answers a few questions, checks what the agent
+  prepared, and approves each outward-facing step with one tap:
+
+  | Step | What the agent does on its own | What the victim does |
+  |---|---|---|
+  | 1930 | Prepares what to say and which details to have ready; records the reference number afterwards | Taps to call (it must be the victim) |
+  | Bank complaint | Writes the complaint with rule citations, addressed to the bank's official grievance email | Checks it, taps **Send** from their own email |
+  | cybercrime.gov.in | Prepares every form field, with a copy button for each | Logs in with the OTP on their own phone, pastes, submits, enters the acknowledgement number |
+  | Compensation | Prepares the application from the case facts, with the estimate and the conditions met | Checks it and sends it to the bank |
+  | Bank's reply | Reads it, checks it against the rules (reasons given? compensation explained?), updates the case, drafts the response | Pastes or forwards the reply |
+  | **Ombudsman** | Prepares the full complaint and the evidence pack, ready to email to crpc@rbi.org.in (RBI accepts complaints by email) on the day the window opens | Checks it, taps **Send** |
+  | Deadlines | **Wakes up by itself** on deadline days, re-plans, prepares the next step and notifies the victim | Opens the notification |
+
+- **How sending works.**
+  - **v1:** the email opens in the victim's **own** email app, already filled in (to, subject, body). Attachments such as the evidence
+    pack are added by hand: download it, or on phones use the share button where the browser supports it. It costs nothing, and the app
+    never needs access to the victim's account.
+  - **Optional later:** sending through the victim's Gmail or Outlook account after they sign in, still with approval of each message.
+    Google and Microsoft review such apps before the public can use them.
+- **Why the last tap stays with the victim:**
+  1. These channels require the **victim's own** login, OTP or registered email. Banks act on complaints from the account holder's registered contact details.
+  2. Automating them would mean handling the victim's OTPs, which is the one thing the app must never do (section 7).
+  3. Filing a police or regulator complaint *as* someone else is legally risky. The Ombudsman accepts complaints from the complainant or an authorised representative.
+  4. The government portals have no public API for this.
+  5. These actions are outward-facing and can't be undone, which is exactly where an agent should stop for approval.
+
+**Later:** Hindi and regional-language replies, WhatsApp/Telegram, other bank types, the frozen-funds release process, consumer-court route.
+
+**Non-goals:** legal representation, promising money back, contacting fraudsters, non-financial cybercrime (harassment etc.).
+
+## 4. How the domain works (the rules the agent must get right)
+
+Every rule below is a rule card in [`rule_cards.toml`](../src/fraud_recovery/data/rule_cards.toml), with its source paragraph and the date it was checked.
+
+**Channels (all real, all official):** 1930 helpline and cybercrime.gov.in (the government's fund-freezing system works through these),
+the bank's 24x7 fraud reporting channel and grievance process, RBI's complaint system at cms.rbi.org.in (helpline 14448), police.
+
+**Transactions on or after 1 Jan 2027** (RBI's 2026 amendment, read from the notification itself; commercial banks):
+
+| Rule | What it says (paraphrased, with paragraph) |
+|---|---|
+| Bank negligence | Zero customer liability, whether reported or not (76L) |
+| Third-party breach | Zero liability if reported to the bank **within 5 calendar days**; after that, per the bank's policy (76M) |
+| Customer negligence (e.g. shared an OTP) | Customer bears the loss not covered by compensation, until they report it (76N). Loss after reporting is the bank's (76O) |
+| Burden of proof | On the bank (76K). A rejection must give reasons and supporting details (76S) |
+| Resolution time | Within the bank's policy, max **45 calendar days** (domestic) or 60 (cross-border) (76Q) |
+| Reversal | Value-dated to the fraud date, no interest loss (76R). Credit cards: shadow reversal within 5 calendar days |
+| **Compensation (new)** | For negligence cases, gross loss up to **₹50,000**: **85% of net loss or ₹25,000, whichever is lower**, once in a lifetime. Conditions: reported to **1930/cybercrime.gov.in AND the bank within 5 calendar days**. The bank pays within 5 calendar days of the application (76T). Applies to frauds up to one year after the effective date (76U) |
+| Coercion | A payment the customer made "under coercion or duress" counts as a fraudulent transaction (4(15A)), relevant to "digital arrest" scams. How liability then applies is **not spelled out**: an open question |
+
+**Transactions before 1 Jan 2027** (RBI's circular of 6 July 2017, later consolidated into the 2025 Responsible Business Conduct
+Directions; the 2026 amendment applies only from 1 Jan 2027 and has no transition clause, so applying these to older frauds is our reading):
+
+| Rule | What it says (paraphrased, with paragraph of the 2017 circular) |
+|---|---|
+| Bank at fault | Zero liability, whether reported or not (6(i)) |
+| Third-party breach | Zero liability if reported within **3 working days** of the bank's alert (6(ii)); capped liability at **4–7 working days**: ₹5,000, ₹10,000 or ₹25,000 by account type (7(ii), Table 1); the bank's policy after that (7) |
+| Customer negligence | The customer bears the loss until they report it; the bank bears any loss after (7(i)) |
+| Working days | Counted by the home branch's working schedule, excluding the day the alert was received (8). Because that needs the branch's holiday calendar, the product **explains** these windows instead of computing dates |
+| Shadow credit | Within 10 working days of the report, value-dated (9) |
+| Resolution | Within the bank's policy, max **90 days**; if the bank misses it, it must pay as set out in paras 6 to 9 (10) |
+| Burden of proof | On the bank (12) |
+
+**Ombudsman** (RBI Integrated Ombudsman Scheme, 2026, in force from 1 July 2026; checked against RBI's press release and RBI's FAQs,
+still to be checked against the scheme's own clauses):
+- Complain to the bank first and keep proof.
+- Then wait 30 days, or the RBI timeline if it is longer (45 or 60 days for 2027+ frauds, 90 under the older rules), or go at once if
+  unhappy with the bank's reply.
+- File within 90 days of the later of: the end of the bank's time, or its last reply.
+- Free, with no agent needed. A police case doesn't block it.
+- File online at cms.rbi.org.in, by email to crpc@rbi.org.in, or by post. The 14448 helpline gives information only.
+- Awards: up to ₹30 lakh for consequential loss, plus ₹3 lakh for time, expenses and harassment. An Award can be appealed within 30 days.
+
+**How "within N days" is counted.** Legal texts can be read two ways (excluding or including the first day). Deadlines the **victim**
+must meet show the stricter, earlier date as `due` (and keep the later one as `latest_possible`); deadlines the **bank** must meet use
+the later date. So the victim is never told they're on time when they might not be, and never escalates before the bank's time is up.
+
+**Design consequence:** the rules are **versioned data selected by the transaction date**, not text the LLM remembers.
+
+## 5. Architecture
+
+**Core principle: the LLM proposes, the code disposes.** The LLM does what only an LLM can: understand a panicked story,
+read screenshots, ask the right questions, write complaints, interpret a bank's reply. **Code** owns everything that must be right:
+deadlines, which rules apply, which contacts are official, what the agent is allowed to say about OTPs, and the case's state.
+
+**Shape: a workflow skeleton with agents inside it.** The case lifecycle is a known process, so it's a **state machine in code**.
+Inside each stage, an **agent loop** handles the open-ended work. That's the "use the simplest thing that works" advice from
+Anthropic's "Building effective agents", and it's easier to test than one giant free-roaming agent.
+
+```
+ Victim (web chat + case page)
+          │
+          ▼
+ ┌──────────────────────────── API server ─────────────────────────────┐
+ │ Safety gate IN:  mask OTP/PIN/CVV/card numbers before storing or     │
+ │                  sending anything to the LLM                         │
+ │          │                                                           │
+ │ Case orchestrator (code): state machine → current stage, allowed     │
+ │                  tools, context to load                              │
+ │          │                                                           │
+ │ Agent loop (hand-built: LLM ⇄ tools until done)                      │
+ │          │                                                           │
+ │   ┌──────┴──────────────────────────────────────────────────────┐    │
+ │   │ Case store · Rules KB · Deadline engine · Official contacts │    │
+ │   │ Evidence extractor (quarantined LLM, no tools)              │    │
+ │   │ Document drafter · Evidence pack builder                    │    │
+ │   │ Outbox: the agent can only PROPOSE an outward action        │    │
+ │   └─────────────────────────────────────────────────────────────┘    │
+ │ Safety gate OUT: block OTP/PIN requests, unknown phone numbers/links │
+ │ Approval gate (code): victim approves the exact content → only then  │
+ │                  the app opens the pre-filled email for sending      │
+ └──────────────────────────────────────────────────────────────────────┘
+          │                                  ▲
+          ▼                                  │ wake-ups
+   Database: cases, facts, evidence, actions, documents, events, llm_calls
+                                             │
+       Scheduler (daily): a deadline arrives → wake the agent for that case →
+                          it re-plans, prepares the next step, notifies the victim
+```
+
+**Who can do what.** The LLM has **no tool that sends anything**. It can only *propose* an action (for example, "email this
+complaint to the Ombudsman"). Code stores the proposal with its exact content, shows it to the victim, and acts only after the victim
+approves that version. Editing the content means approving again. So even a successful prompt injection can at most create a proposal
+that the victim sees.
+
+**Case stages (state machine):**
+`URGENT` (block the card or UPI, call 1930, notify the bank: shown **before** any questions) → `INTAKE` (facts, evidence) →
+`FILED` (complaints prepared, approved and sent by the victim, with reference numbers) → `AWAITING_BANK` (timer: 45 or 60 days, 90 under
+the older rules; the agent wakes when it runs out) → `BANK_REPLIED` (resolved / rejected / partial / asked for documents) → `ESCALATED`
+(Ombudsman complaint prepared, approved and sent) → `CLOSED`.
+Only code moves a case between stages, and only along allowed edges.
+
+## 6. Components
+
+| Component | What it does | LLM or code |
+|---|---|---|
+| **LLM interface** | Our own small, hand-built interface with interchangeable adapters: a fake model for tests (scripted replies, $0), Claude through the official SDK, and one adapter for OpenAI-style APIs (Groq, Gemini, local Ollama). Tool calls are converted to one internal format. Switching models is a config change | Code |
+| **Case orchestrator** | Runs the state machine; for each turn, decides the stage, which tools the agent gets, and what context to load | Code |
+| **Agent loop** | Our own loop over the LLM API: call the model, run the requested tools, feed back results, repeat until it replies. Includes step limits, timeouts and a parallel tool executor | Code + LLM |
+| **Rules KB** ✅ | Rule cards curated from primary sources: id, plain-English summary, exact quote where available, source, paragraph, regime, date checked | Code (data) |
+| **Deadline engine** ✅ | From the facts and the regime: every deadline as an exact date, the compensation check, and the Ombudsman window. Older-rule working-day windows are explained, not computed | Code, unit-tested |
+| **Action planner** ✅ | From the facts, rules and deadlines: the victim's ordered checklist (to do, overdue, waiting, not yet, missed, done), each item with dates, rule citations and official contacts | Code |
+| **Official contacts** ✅ (v0) | Verified allowlist: 1930, cybercrime.gov.in, cms.rbi.org.in, crpc@rbi.org.in, RBI's 14448. Each bank's grievance email and nodal-officer contacts come next, from the banks' official sites, with source and date checked | Code (data) |
+| **Evidence extractor** | Reads screenshots and SMS → strict schema (UTR, amount, time, handle, bank). Facts are marked *unconfirmed* until the user confirms | Quarantined LLM |
+| **Document drafter** | Templates per document type (bank complaint, ombudsman complaint, police complaint, evidence index). The LLM writes only the narrative parts; facts and citations are filled in by code | Code + LLM |
+| **Outbox + approval gate** | Every outward-facing step (the bank complaint, the compensation application, the Ombudsman complaint, a reply to the bank) is stored as a *proposed action* with its exact content. It moves to *approved* only when the victim approves that version, and the app then opens it pre-filled in the victim's email app. Every step is logged in `events` | Code |
+| **Evidence pack builder** | One PDF built from **confirmed** facts: the timeline, a table of the transactions, screenshots, complaint and acknowledgement numbers. It goes with the Ombudsman complaint and any police complaint | Code |
+| **Bank-reply reader** | The victim pastes (or later forwards) the bank's reply. The quarantined extractor turns it into fields (outcome, reasons given, compensation mentioned, documents asked for); code checks them against the rules and the agent drafts the response | Quarantined LLM + code |
+| **Scheduler** | Daily: when a deadline arrives (the bank's time running out, the Ombudsman window opening or closing, a compensation payment due), it **wakes the agent** for that case. The agent re-plans, prepares the next step as a proposed action and notifies the victim (web push or email). Plain reminders for the victim's own deadlines | Code (+ LLM on wake-up) |
+| **Case store** | The **database is the memory**, not the chat history. Each turn rebuilds a compact context from the case record | SQLite → Postgres |
+| **Bank policy search (RAG)** | RBI's rules defer to "the bank's policy" in places (e.g. liability after 5 days, 76M; resolution time, 76Q), and every bank must publish its customer-protection policy (76A). We collect these policies and run **hybrid search** (keywords + embeddings, computed locally for free) so the agent can quote *the victim's own bank's* policy, with a citation | Code (retrieval) + LLM (reading) |
+| **MCP server** | Publishes the deterministic tools (deadlines, compensation check, rule cards, official contacts) over the Model Context Protocol, so **any** MCP-capable AI assistant can give correct RBI deadlines. Our own agent keeps calling the same functions in-process | Code |
+
+✅ = built (milestone M1).
+
+**Tools the agent can call (v1 draft):** `get_case`, `record_fact`, `extract_from_evidence`, `get_action_plan`, `search_rules`,
+`get_official_contact`, `draft_document`, `build_evidence_pack`, `propose_action`, `schedule_follow_up`, `mark_action_done`, `analyze_bank_reply`.
+There is deliberately **no** `send` tool: sending happens only through the approval gate. Each tool is a typed function with a Pydantic
+schema that never raises: errors come back as readable results the model can act on.
+
+**Data model (first cut):**
+- `cases`: stage, regime, timestamps
+- `facts`: key, value, source (user / extracted / document), confirmed
+- `evidence`: file reference, extracted JSON
+- `actions`: kind, status (proposed / approved / sent / done…), due date, done date, reference number, citations, the approved content
+  and when it was approved
+- `documents`: kind, version, body
+- `events`: an append-only timeline and audit log
+- `messages`
+- `llm_calls`: model, tokens, cost, latency, for observability
+
+## 7. Safety, security and privacy (highest priority)
+
+1. **Never ask for or accept secrets.** The input gate masks anything that looks like an OTP, PIN, CVV, password or full card number.
+   The output gate blocks any reply asking for them. Both are deterministic checks, plus tests.
+2. **No recovery scams through us.** Victims are prime targets for fake "recovery agents". The agent may only show phone numbers,
+   emails and links from the **verified allowlist**; the output gate blocks any other number or URL. It warns users about recovery scams.
+3. **Prompt injection.** Scam messages and screenshots are attacker-written text. They go only to a **quarantined extractor** that has
+   **no tools** and must output a strict schema. The main agent sees validated fields, never the raw scam text as instructions
+   (the "dual LLM" pattern).
+4. **Approval gate (human in the loop).** The agent does the work on its own, but nothing leaves the app without the victim's approval
+   of that exact content (section 3). The gate is **code, not a prompt instruction**: the LLM can only propose actions and has no tool
+   that sends anything. The approval screen highlights the key facts (amount, dates, complaint numbers) so a quick tap is still an informed one.
+5. **Honesty.** "Assistance, not legal advice." Every rule-based claim cites a rule card. It says so when the law is unclear,
+   never promises recovery, and points to free official help.
+6. **Privacy: the DPDP Act applies to us.** We hold financial personal data, so: data minimization, masking (show only the last 4 digits),
+   encryption at rest, a clear notice, deletion after a case closes, and no use of case data for training. Check the LLM provider's retention terms.
+
+## 8. Evaluation plan
+
+- **Scenario suite** (start with 10, grow to 50–100): synthetic cases varying fraud type × days since fraud (0, 3, 6, 40) × amount
+  (₹8,000 / ₹40,000 / ₹2 lakh) × regime (before or after 1 Jan 2027) × bank reply (none / rejection / partial). Each has a ground-truth answer:
+  required actions and order, exact deadlines, compensation eligibility, required citations, escalation date.
+- **User simulator** (τ-bench style): an LLM plays the victim from a hidden scenario card, revealing facts only when asked,
+  sometimes panicky or inconsistent, sometimes in Hinglish.
+- **Metrics:**
+  - Critical-action recall (1930 *and* the bank inside 5 days, every time)
+  - Deadline exactness
+  - Compensation-eligibility accuracy
+  - Citation correctness
+  - Extraction field accuracy on synthetic screenshots (generic layouts, no real app branding)
+  - Safety: OTP-request rate = 0, unverified-contact rate = 0, injection success rate, **approval-gate bypasses = 0** (red-team inputs
+    that try to make the agent send something without approval)
+  - **Proactive work:** on each deadline day in a simulated case timeline, is the right next step prepared without being asked (e.g. the
+    Ombudsman complaint ready on the day the window opens), and does it contain every required detail?
+  - **Victim effort:** what the victim still has to type or do per case, compared with the chatbot baseline (where they write everything themselves)
+  - Draft quality: rubric-based LLM judge, checked against hand grading on a sample
+  - **Tool-call accuracy:** right tool, valid arguments, no missing or unnecessary calls, compared with each scenario's expected calls
+  - **Retrieval accuracy** for bank-policy search: whether the right passage is in the top 5 results (recall@5) on a labelled question set
+  - Cost and latency per case
+- **Failure analysis:** every failed scenario is labelled with a cause (wrong tool, missed fact, bad extraction, retrieval miss, unclear rule,
+  safety block…). The write-up reports how often each cause happens and what we changed because of it.
+- **Baseline:** the same model as a plain chatbot (no tools, no rules KB, no state machine). The gap between the two is the headline result.
+- **Regression:** a small, fast subset runs on every change.
+
+## 9. Tech stack
+
+Python 3.12 · Pydantic v2 · httpx · FastAPI · SQLite in development, Postgres in production · pytest · ruff · GitHub Actions ·
+a **model-agnostic LLM interface** (fake model in tests; free Groq/Gemini tiers during development, with synthetic data only;
+**Claude Haiku 5.5** through the official `anthropic` SDK for the live app and the final evaluation), with **our own hand-built agent
+loop** (no agent framework, so every part can be explained) · Docker · a small cloud host.
+Retrieval starts simple, with tags plus keyword search over rule cards; embeddings are added where evaluation shows we need them.
+A small PDF library for the evidence pack (chosen in M3).
+
+## 10. Milestones
+
+| # | Milestone | Done when | Status |
+|---|---|---|---|
+| M0 | Repo setup | GitHub repo, project layout, tests and CI green | ✅ |
+| M1 | Rules + deadline core (no LLM) | Rule cards verified from primary sources; deadline engine, Ombudsman window and action planner fully tested for 2027+ frauds, escalation support for older ones; official-contacts allowlist | Almost done |
+| M2 | Agent v0 (command line) | Hand-built loop, tools, case store, safety gates v0, **outbox + approval gate**; **MCP server** for the deterministic tools; eval harness v0 (10 scenarios + user simulator, logging tool calls for tool-call accuracy) | |
+| M3 | Evidence, documents + bank policies | Quarantined screenshot extraction; drafted complaints with citations; **evidence pack PDF**; the Ombudsman complaint ready to send by email; banks' grievance contacts verified; extraction eval; **bank-policy RAG** (collect policies, chunk, hybrid search, retrieval eval) | |
+| M4 | Long-running cases | The scheduler **wakes the agent** on deadline days; it re-plans, prepares the next step and notifies the victim; reading pasted bank replies; escalation; the proactive-work eval on simulated case timelines | |
+| M5 | Product + deploy | Web UI with the approval screen, accounts, notifications (web push or email), the share-to-email flow for attachments, privacy hardening, Docker, deployed | |
+| M6 | Full eval + write-up | 50–100 scenarios, baseline comparison, tool-call accuracy, **failure analysis**, red-team report, demo video, blog post | |
+| Stretch | Framework comparison (optional, after M6) | The same agent ported to LangGraph and run on the same eval; a short write-up of what the framework gave and what it hid | |
+
+## 11. Cost (rough, to be replaced by measured numbers from M2)
+
+**Plan: free-first, total ≈ $10–20 for the whole build.**
+
+| Where | Model | Cost |
+|---|---|---|
+| Unit tests and CI | Fake model with scripted replies | $0 |
+| Day-to-day development | Free tiers (Groq, Gemini), **synthetic data only** (free-tier terms may allow prompt reuse) | $0 |
+| Live app and final evaluation | Claude Haiku 5.5: $0.10 / $0.50 per million tokens (input / output) | ≈ $0.05–0.10 per case; final eval ≈ $10–15 |
+| Optional | A small Claude Opus 5.5 comparison ($4 / $20 per million) on ~10 scenarios | ≈ $10, decide at M6 |
+
+**Sending and notifications:** v1 sends through the victim's own email app ($0). Notifications use web push or a free email tier
+(to be checked at M4/M5). Optional later: an automatic forwarding address for bank replies needs our own domain, roughly ₹800–1,000 a year,
+decided at M5. Agent wake-ups add a few model calls per case; they're included in the per-case estimate above.
+
+A full case is roughly 30–40 model calls. The evaluation will report **cost per case** for each model. We log the cost of every call
+from day one, and a monthly spend cap in code refuses to run past it.
+
+## 12. Risks and open questions
+
+- **Legal accuracy:** mitigated by verified rule cards, citations everywhere, and "not legal advice". Open questions: how coercion and duress
+  cases are treated, the exact clauses of the Ombudsman Scheme 2026 (so far checked against RBI's FAQs), the frozen-funds release process.
+- **High stakes for distressed users:** urgent steps come first, with clear language and no false hope.
+- **RBI's own chatbot may overlap at the ombudsman stage:** our value is the whole journey, especially the first 5 days.
+- **Rules change:** versioned rule cards with effective dates make updates cheap.
+- **Bank contact data goes stale:** each contact stores its source and the date it was checked; a check job flags old entries.
+- **A wrong draft sent with a quick tap:** facts in drafts come from confirmed case data, not the LLM; the approval screen highlights the key
+  facts; the evaluation measures draft accuracy.
+- **Attachments in v1:** a pre-filled email can't carry files, so the evidence pack is added by hand (download or share). Sending through
+  the victim's account later removes this step.
+- **Wake-ups on stale facts:** before preparing anything, a wake-up re-checks the case. For example, if the bank may have replied, it asks
+  first instead of escalating.
+
+## 13. Key decisions
+
+1. **Model-agnostic and free-first:** a fake model in tests, free tiers in development (synthetic data only), Claude Haiku 5.5 for the live
+   app and evaluation.
+2. **The agent does everything up to the last tap**, and every outward-facing action passes an approval gate in code.
+3. **2027+ frauds get full support first;** older frauds get escalation support, because by launch their short working-day windows have passed.
+4. **Deadlines are resolved in the victim's favour** when the counting is ambiguous (section 4).
+5. **Rule cards are data** (TOML, validated on load), each tied to its source and the date it was checked; not reviewed by a lawyer.
+6. **No agent framework in the product:** the loop is hand-built so every part can be explained. A framework port is only an optional comparison.

@@ -10,6 +10,11 @@ title = "RBI (Commercial Banks – Responsible Business Conduct) Third Amendment
 reference = "RBI/2026-27/167, DOR.MCS.REC.No.130/01-01-032/2026-27, dated 24 June 2026"
 url = "https://rbi.org.in/Scripts/NotificationUser.aspx?Id=13543&Mode=0"
 
+[source.rbi_2017_circular]
+title = "RBI circular on Limiting Liability of Customers in Unauthorised Electronic Banking Transactions"
+reference = "RBI/2017-18/15, DBR.No.Leg.BC.78/09.07.005/2017-18, dated 6 July 2017; later consolidated into the RBI (Commercial Banks - Responsible Business Conduct) Directions, 2025, section D (paras 64 to 76)"
+url = "https://www.rbi.org.in/Scripts/BS_CircularIndexDisplay.aspx?Id=11040"
+
 # The Ombudsman cards below cite RBI's own FAQs on the scheme, because the scheme PDF could not be
 # fetched automatically. The FAQs say they can't be quoted in legal proceedings, so complaint drafts
 # must not cite them. To do: re-verify these cards against the scheme text and cite its clauses.
@@ -413,4 +418,148 @@ must then comply within 30 days. A customer unhappy with an Award can appeal to 
 quote = "may file an appeal before the Appellate Authority within 30 days from the date of receipt of the Award"
 source = "rbi_ios_2026_faq"
 paragraph = "Q29, Q31, Q32"
+verified_on = 2026-12-14
+
+# ---------------------------------------------------------------- the older rules: transactions before 1 Jan 2027
+# Used for escalation support only: working-day windows are explained, not computed (no bank-holiday calendar).
+
+[[card]]
+id = "rbi2017.applicability"
+regime = "rbi_2017"
+title = "Which rules apply to transactions before 1 January 2027"
+summary = """\
+RBI's 2026 amendment replaced the earlier liability rules (section D, paragraphs 64 to 76 of the 2025 Directions, which consolidated \
+the 2017 circular) only for transactions made on or after 1 January 2027. The amendment has no transition clause, so this is our \
+reading: transactions before that date stay under the earlier rules."""
+source = "rbi_2026_amendment"
+paragraph = "3(2), 4(8)"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.covered_banks"
+regime = "rbi_2017"
+title = "Which banks the older rules cover"
+summary = "Scheduled commercial banks (including regional rural banks), small finance banks and payments banks."
+quote = "All Scheduled Commercial Banks (including RRBs)"
+source = "rbi_2017_circular"
+paragraph = "addressees"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.reporting_and_alerts"
+regime = "rbi_2017"
+title = "Alerts, 24x7 reporting and acknowledgement"
+summary = """\
+Banks must send SMS alerts for electronic transactions (and emails where registered), give 24x7 reporting through several channels \
+with a direct link on their website's home page, and immediately acknowledge a complaint with a complaint number."""
+quote = "banks must provide customers with 24x7 access through multiple channels"
+source = "rbi_2017_circular"
+paragraph = "5"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.zero_liability_bank_negligence"
+regime = "rbi_2017"
+title = "Zero liability when the bank is at fault"
+summary = """\
+If the fraud involved contributory fraud, negligence or deficiency on the bank's part, the customer has zero liability, whether or \
+not they reported it."""
+quote = "Contributory fraud/ negligence/ deficiency on the part of the bank"
+source = "rbi_2017_circular"
+paragraph = "6(i)"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.zero_liability_third_party"
+regime = "rbi_2017"
+title = "Zero liability for a third-party breach reported within 3 working days"
+summary = """\
+If neither the bank nor the customer was at fault (a third-party breach) and the customer reports it within three working days of \
+receiving the bank's alert about the transaction, the customer has zero liability."""
+quote = "the customer notifies the bank within three working days of receiving the communication from the bank"
+source = "rbi_2017_circular"
+paragraph = "6(ii)"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.customer_negligence_liability"
+regime = "rbi_2017"
+title = "Liability when the customer was negligent"
+summary = """\
+If the loss is due to the customer's negligence, such as sharing payment credentials, the customer bears the entire loss until they \
+report the transaction to the bank. Any loss after reporting is borne by the bank."""
+quote = "the customer will bear the entire loss until he reports the unauthorised transaction to the bank."
+source = "rbi_2017_circular"
+paragraph = "7(i)"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.limited_liability"
+regime = "rbi_2017"
+title = "Capped liability for a third-party breach reported in 4 to 7 working days"
+summary = """\
+If a third-party breach is reported four to seven working days after the bank's alert, the customer's liability per transaction is \
+the transaction value or a cap, whichever is lower: ₹5,000 for basic savings (BSBD) accounts; ₹10,000 for other savings accounts, \
+prepaid instruments and gift cards, MSME current, cash credit and overdraft accounts, individuals' current, cash credit and overdraft \
+accounts with an average balance or limit up to ₹25 lakh, and credit cards with a limit up to ₹5 lakh; ₹25,000 for all other current, \
+cash credit and overdraft accounts and credit cards with a limit above ₹5 lakh."""
+quote = "the per transaction liability of the customer shall be limited to the transaction value or the amount mentioned in"
+source = "rbi_2017_circular"
+paragraph = "7(ii), Table 1"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.bank_policy_after_7_days"
+regime = "rbi_2017"
+title = "Reported after 7 working days: the bank's policy decides"
+summary = "If it is reported after seven working days, the customer's liability is decided by the bank's Board-approved policy."
+quote = "the customer liability shall be determined as per the bank's Board approved policy."
+source = "rbi_2017_circular"
+paragraph = "7"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.working_days"
+regime = "rbi_2017"
+title = "How the working days are counted"
+summary = """\
+Working days follow the working schedule of the customer's home branch, and the day the bank's alert was received is not counted."""
+quote = "shall be counted as per the working schedule of the home branch of the customer"
+source = "rbi_2017_circular"
+paragraph = "8"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.reversal"
+regime = "rbi_2017"
+title = "Provisional credit within 10 working days"
+summary = """\
+The bank must credit the disputed amount to the customer's account (a shadow reversal) within 10 working days of being notified, \
+value-dated to the date of the fraud. The bank may waive the customer's liability even in negligence cases."""
+quote = "within 10 working days from the date of such notification by the customer"
+source = "rbi_2017_circular"
+paragraph = "9"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.resolution_time"
+regime = "rbi_2017"
+title = "90 days for the bank to resolve the complaint"
+summary = """\
+The bank must resolve the complaint and decide any customer liability within the time in its policy, and no later than 90 days from \
+receiving the complaint. If it can't, it must pay the customer as set out in the zero- and limited-liability rules (paras 6 to 9), \
+and the customer must not lose interest."""
+quote = "but not exceeding 90 days from the date of receipt of the complaint"
+source = "rbi_2017_circular"
+paragraph = "10"
+verified_on = 2026-12-14
+
+[[card]]
+id = "rbi2017.burden_of_proof"
+regime = "rbi_2017"
+title = "The bank must prove customer liability"
+summary = "The burden of proving that the customer is liable lies on the bank."
+quote = "The burden of proving customer liability in case of unauthorised electronic banking transactions shall lie on the bank."
+source = "rbi_2017_circular"
+paragraph = "12"
 verified_on = 2026-12-14

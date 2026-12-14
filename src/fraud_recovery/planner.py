@@ -25,6 +25,7 @@ from fraud_recovery.deadlines import (
     compensation_may_apply,
     compute_deadlines,
     format_day,
+    is_older_rules_case,
     resolution_days,
 )
 
@@ -69,10 +70,10 @@ class Action(BaseModel):
 
 def plan_actions(facts: CaseFacts, today: date) -> list[Action]:
     """The victim's checklist for this case, most urgent first."""
-    deadlines = {d.kind: d for d in compute_deadlines(facts)}  # also refuses the old regime
+    deadlines = {d.kind: d for d in compute_deadlines(facts)}
     _check_today(facts, today)
     candidates = [
-        _report_to_bank(facts, deadlines[DeadlineKind.REPORT_TO_BANK], today),
+        _report_to_bank(facts, deadlines.get(DeadlineKind.REPORT_TO_BANK), today),
         _report_to_ncrp(facts, deadlines.get(DeadlineKind.REPORT_TO_NCRP), today),
         _complaint_number(facts),
         _claim_compensation(facts, today),
@@ -134,7 +135,17 @@ _HOW_TO_REACH_BANK = (
 )
 
 
-def _report_to_bank(facts: CaseFacts, deadline: Deadline, today: date) -> Action:
+_OLDER_REPORTING_RULES = (
+    "rbi2017.applicability",
+    "rbi2017.reporting_and_alerts",
+    "rbi2017.zero_liability_third_party",
+    "rbi2017.limited_liability",
+    "rbi2017.bank_policy_after_7_days",
+    "rbi2017.working_days",
+)
+
+
+def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) -> Action:
     kind = ActionKind.REPORT_TO_BANK
     if facts.reported_to_bank_on is not None:
         return Action(
@@ -142,9 +153,23 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline, today: date) -> Action
             status=ActionStatus.DONE,
             title="Reported the fraud to your bank",
             detail=f"Reported on {format_day(facts.reported_to_bank_on)}.",
-            rule_ids=deadline.rule_ids,
+            rule_ids=deadline.rule_ids if deadline else _OLDER_REPORTING_RULES,
         )
     title = "Report the fraud to your bank and block your card, UPI and net banking"
+    if deadline is None:  # a fraud before 1 Jan 2027: the older rules, counted in working days
+        return Action(
+            kind=kind,
+            status=ActionStatus.TODO,
+            title=title,
+            detail=(
+                f"{_HOW_TO_REACH_BANK} Report now. This fraud happened before 1 Jan 2027, so the "
+                "older RBI rules apply. If it wasn't your fault, reporting within 3 working days "
+                "of the bank's alert means zero liability, and within 4 to 7 working days your "
+                "loss is capped (₹5,000 to ₹25,000, depending on the account). After that, the "
+                "bank's policy decides."
+            ),
+            rule_ids=_OLDER_REPORTING_RULES,
+        )
     channel_rules = ("rbi2026.reporting_channels", "rbi2026.bank_first_response")
     if today <= deadline.latest_possible:
         detail = (
@@ -177,7 +202,9 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline, today: date) -> Action
 
 def _report_to_ncrp(facts: CaseFacts, deadline: Deadline | None, today: date) -> Action:
     kind = ActionKind.REPORT_TO_NCRP
-    rules = ("rbi2026.reporting_channels", "rbi2026.bank_first_response")
+    rules: tuple[str, ...] = ("rbi2026.reporting_channels", "rbi2026.bank_first_response")
+    if is_older_rules_case(facts):
+        rules = ()  # the older rules don't mention 1930; it is still the official channel
     contacts = ("ncrp_helpline", "ncrp_portal")
     if facts.reported_to_ncrp_on is not None:
         return Action(
@@ -304,12 +331,27 @@ def _bank_resolution(facts: CaseFacts, deadline: Deadline | None, today: date) -
     if deadline is None:
         return None
     kind = ActionKind.BANK_RESOLUTION
-    rules = deadline.rule_ids + ("rbi2026.rejection_reasons",)
+    older = is_older_rules_case(facts)
+    if older:
+        rules = deadline.rule_ids + ("rbi2017.reversal", "rbi2017.burden_of_proof")
+        on_rejection = "The bank must prove that you are liable."
+        days = f"{resolution_days(facts)} days"
+        extra = " It must also credit the disputed amount provisionally within 10 working days."
+        if_late = (
+            " Under the older rules, a bank that misses this deadline must pay as set out in the "
+            "zero- and limited-liability rules."
+        )
+    else:
+        rules = deadline.rule_ids + ("rbi2026.rejection_reasons",)
+        on_rejection = "A rejection must give the reason and supporting details."
+        days = f"{resolution_days(facts)} calendar days"
+        extra = " If it rejects your claim, it must give the reason and supporting details."
+        if_late = ""
     if facts.bank_replied_on is not None:
         detail = f"The bank replied on {format_day(facts.bank_replied_on)}"
         detail += _OUTCOME_TEXT[facts.bank_outcome] + "."
         if facts.bank_outcome is BankOutcome.REJECTED:
-            detail += " A rejection must give the reason and supporting details."
+            detail += " " + on_rejection
         return Action(
             kind=kind,
             status=ActionStatus.DONE,
@@ -323,9 +365,8 @@ def _bank_resolution(facts: CaseFacts, deadline: Deadline | None, today: date) -
             status=ActionStatus.WAITING,
             title="Wait for the bank's decision",
             detail=(
-                f"The bank must resolve your complaint by {format_day(deadline.due)} "
-                f"({resolution_days(facts)} calendar days); its own policy may set a shorter "
-                "time. If it rejects your claim, it must give the reason and supporting details."
+                f"The bank must resolve your complaint by {format_day(deadline.due)} ({days}); "
+                f"its own policy may set a shorter time.{extra}"
             ),
             due=deadline.due,
             rule_ids=rules,
@@ -335,7 +376,7 @@ def _bank_resolution(facts: CaseFacts, deadline: Deadline | None, today: date) -
         status=ActionStatus.OVERDUE,
         title="The bank missed its deadline",
         detail=(
-            f"The bank had to resolve your complaint by {format_day(deadline.due)}. "
+            f"The bank had to resolve your complaint by {format_day(deadline.due)}.{if_late} "
             "You can now escalate to the RBI Ombudsman."
         ),
         due=deadline.due,
