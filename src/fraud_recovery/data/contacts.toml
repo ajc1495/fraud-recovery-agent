@@ -1,0 +1,61 @@
+# Official contacts: the only phone numbers, websites, emails and addresses the product may show.
+#
+# Add a contact only when a primary source names it, and list the rule cards that back it.
+# Bank helplines are deliberately missing: a victim should use the 24x7 number on the back of their
+# card or in their bank's official app or website (rule card rbi2026.reporting_channels), because
+# fake "customer care" numbers found through web searches are a common way fraudsters strike again.
+
+[[contact]]
+id = "ncrp_helpline"
+name = "National Cyber Crime Helpline"
+kind = "phone"
+value = "1930"
+purpose = "Report online financial fraud by phone, at the earliest."
+rule_ids = ["rbi2026.reporting_channels", "rbi2026.bank_first_response"]
+verified_on = 2026-12-12
+
+[[contact]]
+id = "ncrp_portal"
+name = "National Cyber Crime Reporting Portal"
+kind = "website"
+value = "https://cybercrime.gov.in"
+purpose = "Report online financial fraud online."
+rule_ids = ["rbi2026.reporting_channels", "rbi2026.bank_first_response"]
+verified_on = 2026-12-12
+
+[[contact]]
+id = "rbi_cms_portal"
+name = "RBI Complaint Management System"
+kind = "website"
+value = "https://cms.rbi.org.in"
+purpose = "File a complaint with the RBI Ombudsman online, track it or withdraw it."
+rule_ids = ["rbios2026.how_to_file"]
+verified_on = 2026-12-14
+
+[[contact]]
+id = "rbi_crpc_email"
+name = "RBI Centralised Receipt and Processing Centre (email)"
+kind = "email"
+value = "crpc@rbi.org.in"
+purpose = "File a complaint with the RBI Ombudsman by email."
+rule_ids = ["rbios2026.how_to_file"]
+verified_on = 2026-12-14
+
+[[contact]]
+id = "rbi_crpc_post"
+name = "RBI Centralised Receipt and Processing Centre (post)"
+kind = "postal"
+value = "Centralised Receipt and Processing Centre, Reserve Bank of India, Central Vista, Sector 17, Chandigarh - 160017"
+purpose = "File a signed complaint form with the RBI Ombudsman by post."
+rule_ids = ["rbios2026.how_to_file"]
+verified_on = 2026-12-14
+
+[[contact]]
+id = "rbi_contact_centre"
+name = "RBI Contact Centre"
+kind = "phone"
+value = "14448"
+purpose = "Help with the RBI complaint process and complaint status. It can't take complaints."
+hours = "Recorded service 24x7; staff 8 am to 10 pm, Monday to Saturday, except national holidays"
+rule_ids = ["rbios2026.contact_centre"]
+verified_on = 2026-12-14

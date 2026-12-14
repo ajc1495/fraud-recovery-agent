@@ -5,12 +5,15 @@ import pytest
 from pydantic import ValidationError
 
 from fraud_recovery.deadlines import (
+    BankOutcome,
     CaseFacts,
     DeadlineKind,
     bank_deadline,
     compensation_eligibility,
     compensation_estimate,
     compute_deadlines,
+    format_day,
+    ombudsman_deadline,
     victim_deadline,
 )
 from fraud_recovery.rules import load_rule_book
@@ -41,6 +44,11 @@ def test_victim_deadline_uses_the_stricter_reading_and_keeps_the_looser_one():
 
 def test_bank_deadline_uses_the_later_reading():
     assert bank_deadline(date(2027, 3, 10), 45) == date(2027, 4, 24)
+
+
+def test_dates_are_written_without_a_leading_zero():
+    assert format_day(date(2027, 4, 4)) == "4 Apr 2027"
+    assert format_day(date(2027, 3, 14)) == "14 Mar 2027"
 
 
 def test_windows_cross_month_and_year_ends():
@@ -120,6 +128,116 @@ def test_recovered_cannot_exceed_loss():
 def test_reporting_before_the_fraud_is_impossible():
     with pytest.raises(ValidationError, match="before the transaction"):
         facts(reported_to_bank_on=date(2027, 3, 9))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"bank_complaint_number": "C1"}, "bank_complaint_number needs reported_to_bank_on"),
+        ({"bank_replied_on": date(2027, 3, 20)}, "bank_replied_on needs reported_to_bank_on"),
+        (
+            {"reported_to_bank_on": FRAUD_DAY, "bank_outcome": BankOutcome.REJECTED},
+            "bank_outcome needs bank_replied_on",
+        ),
+        (
+            {"compensation_received_on": date(2027, 3, 20)},
+            "compensation_received_on needs compensation_applied_on",
+        ),
+        (
+            {"reported_to_bank_on": date(2027, 3, 12), "bank_replied_on": date(2027, 3, 11)},
+            "bank_replied_on is before reported_to_bank_on",
+        ),
+        (
+            {
+                "compensation_applied_on": date(2027, 3, 20),
+                "compensation_received_on": date(2027, 3, 19),
+            },
+            "compensation_received_on is before compensation_applied_on",
+        ),
+        ({"ombudsman_filed_on": date(2027, 3, 9)}, "ombudsman_filed_on is before the transaction"),
+    ],
+)
+def test_case_steps_must_happen_in_a_possible_order(overrides, message):
+    with pytest.raises(ValidationError, match=message):
+        facts(**overrides)
+
+
+# ------------------------------------------------------------------ RBI Ombudsman window
+
+REPORTED = date(2027, 3, 11)  # the bank's 45 days end on 24 Apr (strict) or 25 Apr (later reading)
+
+
+def test_no_ombudsman_window_before_the_bank_has_the_complaint():
+    assert ombudsman_deadline(facts()) is None
+
+
+def test_ombudsman_opens_after_the_banks_time_and_closes_90_days_later():
+    window = ombudsman_deadline(facts(reported_to_bank_on=REPORTED))
+    assert window is not None
+    assert window.owner == "victim"
+    assert window.opens_on == date(2027, 4, 26)  # the day after 25 Apr
+    assert window.due == date(2027, 7, 22)  # 24 Apr + 90 days, counted strictly
+    assert window.latest_possible == date(2027, 7, 24)  # 25 Apr + 90 days
+
+
+def test_cross_border_waits_60_days():
+    window = ombudsman_deadline(facts(reported_to_bank_on=REPORTED, cross_border=True))
+    assert window is not None
+    assert (window.opens_on, window.due, window.latest_possible) == (
+        date(2027, 5, 11),
+        date(2027, 8, 6),
+        date(2027, 8, 8),
+    )
+
+
+def test_an_early_rejection_opens_the_window_at_once_but_does_not_shorten_it():
+    rejected = date(2027, 4, 5)
+    window = ombudsman_deadline(
+        facts(
+            reported_to_bank_on=REPORTED,
+            bank_replied_on=rejected,
+            bank_outcome=BankOutcome.REJECTED,
+        )
+    )
+    assert window is not None
+    assert window.opens_on == rejected
+    assert (window.due, window.latest_possible) == (date(2027, 7, 22), date(2027, 7, 24))
+
+
+def test_a_late_reply_restarts_the_90_days():
+    late_reply = date(2027, 5, 10)
+    window = ombudsman_deadline(
+        facts(
+            reported_to_bank_on=REPORTED,
+            bank_replied_on=late_reply,
+            bank_outcome=BankOutcome.PARTIAL_REFUND,
+        )
+    )
+    assert window is not None
+    assert window.opens_on == date(2027, 4, 26)  # it was already open
+    assert (window.due, window.latest_possible) == (date(2027, 8, 7), date(2027, 8, 8))
+
+
+def test_a_reply_of_unknown_outcome_does_not_open_the_window_early():
+    window = ombudsman_deadline(
+        facts(reported_to_bank_on=REPORTED, bank_replied_on=date(2027, 4, 5))
+    )
+    assert window is not None
+    assert window.opens_on == date(2027, 4, 26)
+
+
+def test_no_ombudsman_window_after_a_full_refund():
+    case = facts(
+        reported_to_bank_on=REPORTED,
+        bank_replied_on=date(2027, 4, 5),
+        bank_outcome=BankOutcome.FULL_REFUND,
+    )
+    assert ombudsman_deadline(case) is None
+    assert DeadlineKind.OMBUDSMAN_COMPLAINT not in by_kind(case)
+
+
+def test_compute_deadlines_includes_the_ombudsman_window():
+    assert DeadlineKind.OMBUDSMAN_COMPLAINT in by_kind(facts(reported_to_bank_on=REPORTED))
 
 
 # ------------------------------------------------------------------ compensation amount

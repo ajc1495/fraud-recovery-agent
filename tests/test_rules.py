@@ -28,12 +28,21 @@ verified_on = 2026-12-12
 def test_shipped_rule_book_loads_and_is_valid():
     book = load_rule_book()
     assert len(book.cards) >= 15
-    assert all(c.regime is Regime.RBI_2026 for c in book.cards.values())
+    for card_id, rule in book.cards.items():
+        if card_id.startswith("rbi2026."):
+            assert rule.regime is Regime.RBI_2026
+        else:  # the Ombudsman Scheme applies whatever the transaction date
+            assert card_id.startswith("rbios2026.") and rule.regime is None
 
 
 def test_citation_names_source_and_paragraph():
     citation = load_rule_book().citation("rbi2026.zero_liability_third_party")
     assert citation.endswith("Third Amendment Directions, 2026, para 76M")
+
+
+def test_citation_of_a_faq_names_the_question():
+    citation = load_rule_book().citation("rbios2026.filing_window")
+    assert citation == "RBI FAQs on the Reserve Bank - Integrated Ombudsman Scheme, 2026, Q17"
 
 
 def test_unknown_card_gives_clear_error():

@@ -13,6 +13,8 @@ escalate before the bank's time is really up. So:
   date as `latest_possible`;
 - deadlines the **bank** must meet use the later date.
 
+It also works out the window for escalating to the RBI Ombudsman (Ombudsman Scheme, 2026).
+
 Rule references (paragraph numbers) point to cards in `data/rule_cards.toml`.
 """
 
@@ -36,6 +38,32 @@ COMPENSATION_SHARE = Decimal("0.85")  # 76T(1)
 COMPENSATION_CAP = Decimal(25_000)  # 76T(1)
 COMPENSATION_LAST_FRAUD_DATE = date(2027, 12, 31)  # 76U: up to one year from 1 Jan 2027
 
+# RBI Ombudsman Scheme, 2026 (rule cards rbios2026.when_to_file and rbios2026.filing_window)
+OMBUDSMAN_MIN_WAIT_DAYS = 30  # or the RBI timeline for the complaint, whichever is longer
+OMBUDSMAN_FILING_DAYS = 90
+
+
+class BankOutcome(StrEnum):
+    """What the bank's reply to the fraud complaint said."""
+
+    FULL_REFUND = "full_refund"
+    PARTIAL_REFUND = "partial_refund"
+    REJECTED = "rejected"
+
+
+# Facts that only make sense once an earlier step has happened: {field: the field it needs}.
+_NEEDS = {
+    "bank_complaint_number": "reported_to_bank_on",
+    "bank_replied_on": "reported_to_bank_on",
+    "bank_outcome": "bank_replied_on",
+    "compensation_received_on": "compensation_applied_on",
+}
+# Pairs of dates where the first can't come before the second.
+_NOT_BEFORE = (
+    ("bank_replied_on", "reported_to_bank_on"),
+    ("compensation_received_on", "compensation_applied_on"),
+)
+
 
 class CaseFacts(BaseModel):
     """What we know about a case. Unknown answers stay None until the victim tells us."""
@@ -49,19 +77,39 @@ class CaseFacts(BaseModel):
     credit_card: bool = False
     victim_is_individual: bool | None = None  # sole proprietors count as individuals
     compensation_claimed_before: bool | None = None
+    # How far the case has got. Each date is the day the step happened.
     reported_to_bank_on: date | None = None
+    bank_complaint_number: str | None = Field(default=None, min_length=1, max_length=64)
     reported_to_ncrp_on: date | None = None  # cybercrime.gov.in or the 1930 helpline
     compensation_applied_on: date | None = None
+    compensation_received_on: date | None = None
+    bank_replied_on: date | None = None
+    bank_outcome: BankOutcome | None = None
+    ombudsman_filed_on: date | None = None
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
         if self.recovered_inr > self.gross_loss_inr:
             raise ValueError("the recovered amount can't be more than the loss")
-        for name in ("reported_to_bank_on", "reported_to_ncrp_on", "compensation_applied_on"):
-            when = getattr(self, name)
-            if when is not None and when < self.transaction_date:
+        for name, when in self.event_dates().items():
+            if when < self.transaction_date:
                 raise ValueError(f"{name} is before the transaction date")
+        for name, needed in _NEEDS.items():
+            if getattr(self, name) is not None and getattr(self, needed) is None:
+                raise ValueError(f"{name} needs {needed}")
+        for later, earlier in _NOT_BEFORE:
+            if getattr(self, later) is not None and getattr(self, earlier) is not None:
+                if getattr(self, later) < getattr(self, earlier):
+                    raise ValueError(f"{later} is before {earlier}")
         return self
+
+    def event_dates(self) -> dict[str, date]:
+        """The dates of the steps that have happened so far (not the transaction date)."""
+        return {
+            name: value
+            for name, value in self
+            if isinstance(value, date) and name != "transaction_date"
+        }
 
     @property
     def net_loss_inr(self) -> Decimal:
@@ -74,6 +122,7 @@ class DeadlineKind(StrEnum):
     BANK_RESOLUTION = "bank_resolution"
     SHADOW_REVERSAL = "shadow_reversal"
     COMPENSATION_PAYMENT = "compensation_payment"
+    OMBUDSMAN_COMPLAINT = "ombudsman_complaint"
 
 
 class Deadline(BaseModel):
@@ -83,6 +132,7 @@ class Deadline(BaseModel):
     owner: Literal["victim", "bank"]
     due: date
     latest_possible: date
+    opens_on: date | None = None  # for steps that can't be taken before a certain day
     rule_ids: tuple[str, ...]
 
 
@@ -93,6 +143,11 @@ class Eligibility(BaseModel):
     reasons: tuple[str, ...]
     estimate_inr: Decimal | None
     rule_ids: tuple[str, ...] = ("rbi2026.compensation", "rbi2026.compensation_period")
+
+
+def format_day(day: date) -> str:
+    """Dates as people write them: 4 Apr 2027."""
+    return f"{day.day} {day:%b %Y}"
 
 
 def victim_deadline(start: date, days: int) -> tuple[date, date]:
@@ -149,8 +204,11 @@ def compute_deadlines(facts: CaseFacts) -> list[Deadline]:
             )
         )
     if facts.reported_to_bank_on is not None:
-        days = RESOLUTION_DAYS_CROSS_BORDER if facts.cross_border else RESOLUTION_DAYS_DOMESTIC
-        deadlines.append(_bank_owned(DeadlineKind.BANK_RESOLUTION, facts.reported_to_bank_on, days))
+        deadlines.append(
+            _bank_owned(
+                DeadlineKind.BANK_RESOLUTION, facts.reported_to_bank_on, resolution_days(facts)
+            )
+        )
         if facts.credit_card:
             deadlines.append(
                 _bank_owned(
@@ -165,7 +223,57 @@ def compute_deadlines(facts: CaseFacts) -> list[Deadline]:
                 COMPENSATION_PAYMENT_DAYS,
             )
         )
+    ombudsman = ombudsman_deadline(facts)
+    if ombudsman is not None:
+        deadlines.append(ombudsman)
     return sorted(deadlines, key=lambda d: (d.due, d.kind))
+
+
+def resolution_days(facts: CaseFacts) -> int:
+    """How long the bank has to resolve the complaint (76Q)."""
+    return RESOLUTION_DAYS_CROSS_BORDER if facts.cross_border else RESOLUTION_DAYS_DOMESTIC
+
+
+def ombudsman_deadline(facts: CaseFacts) -> Deadline | None:
+    """When the victim may complain to the RBI Ombudsman, and by when.
+
+    The victim must complain to the bank first. They may then go to the Ombudsman once the bank's
+    time is up (30 days, or the RBI timeline if longer: 45 or 60 days here), or as soon as the
+    bank replies with less than a full refund. The Ombudsman must get the complaint within 90 days
+    of the later of two dates: the end of the bank's time, or the bank's last reply.
+
+    Same counting rule as for the other victim deadlines: the window opens on the later reading
+    (so we never send a complaint too early) and `due` uses the earlier reading of when it closes.
+    """
+    reported = facts.reported_to_bank_on
+    if reported is None or facts.bank_outcome is BankOutcome.FULL_REFUND:
+        return None
+    wait = max(OMBUDSMAN_MIN_WAIT_DAYS, resolution_days(facts))
+    bank_time_ends_early = reported + timedelta(days=wait - 1)
+    bank_time_ends_late = bank_deadline(reported, wait)
+
+    opens_on = bank_time_ends_late + timedelta(days=1)
+    reply = facts.bank_replied_on
+    if reply is not None and facts.bank_outcome is not None:  # a reply short of a full refund
+        opens_on = min(opens_on, reply)
+
+    window_start_early = max(bank_time_ends_early, reply or bank_time_ends_early)
+    window_start_late = max(bank_time_ends_late, reply or bank_time_ends_late)
+    due, _ = victim_deadline(window_start_early, OMBUDSMAN_FILING_DAYS)
+    _, latest = victim_deadline(window_start_late, OMBUDSMAN_FILING_DAYS)
+    return Deadline(
+        kind=DeadlineKind.OMBUDSMAN_COMPLAINT,
+        owner="victim",
+        due=due,
+        latest_possible=latest,
+        opens_on=opens_on,
+        rule_ids=(
+            "rbios2026.approach_bank_first",
+            "rbios2026.when_to_file",
+            "rbios2026.filing_window",
+            "rbi2026.resolution_time",
+        ),
+    )
 
 
 _BANK_RULES = {
@@ -215,10 +323,10 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
     for label, reported_on in channels:
         if reported_on is None:
             if today <= due:
-                open_points.append(f"report to {label} by {due:%d %b %Y}")
+                open_points.append(f"report to {label} by {format_day(due)}")
             elif today <= latest:
                 open_points.append(
-                    f"report to {label} today; the window may close on {latest:%d %b %Y}"
+                    f"report to {label} today; the window may close on {format_day(latest)}"
                 )
             else:
                 blockers.append(f"it wasn't reported to {label} within 5 calendar days")
