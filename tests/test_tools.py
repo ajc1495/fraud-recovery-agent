@@ -69,6 +69,13 @@ def test_bad_arguments_are_explained():
     assert result.content.startswith("Invalid arguments for record_facts: gross_loss_inr")
 
 
+def test_arguments_the_adapter_couldnt_read_are_an_error():
+    call = ToolCall(id="c1", name="get_case", arguments_error="Expecting value")
+    result = default_registry().execute(call, new_case())
+    assert result.is_error
+    assert "not a valid JSON object (Expecting value)" in result.content
+
+
 def test_unexpected_arguments_are_refused():
     result = run(known_case(), "get_action_plan", hurry=True)
     assert result.is_error and "hurry" in result.content

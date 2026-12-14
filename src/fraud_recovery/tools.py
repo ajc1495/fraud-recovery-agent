@@ -106,6 +106,11 @@ class ToolRegistry:
         tool = self._tools.get(call.name)
         if tool is None:
             return error(f"Unknown tool {call.name!r}. Available tools: {', '.join(self.names)}.")
+        if call.arguments_error is not None:
+            return error(
+                f"The arguments for {call.name} were not a valid JSON object "
+                f"({call.arguments_error}). Send them again."
+            )
         try:
             args = tool.args.model_validate(call.arguments)
         except ValidationError as exc:

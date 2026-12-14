@@ -28,6 +28,9 @@ class ToolCall(BaseModel):
     id: str = Field(min_length=1)
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+    # Some APIs send the arguments as a JSON string, which the model can get wrong. The adapter
+    # then records why it couldn't read them, and the call is answered with that error.
+    arguments_error: str | None = None
 
 
 class UserMessage(BaseModel):
