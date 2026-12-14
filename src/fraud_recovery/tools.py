@@ -1,0 +1,364 @@
+"""Tools: the typed functions the agent may call, and the registry that runs them safely.
+
+Each tool has a name, a description and a Pydantic model for its arguments. The model's JSON
+Schema is what the LLM sees, so the field descriptions are instructions too.
+
+`ToolRegistry.execute` never raises. Whatever goes wrong (an unknown tool, bad arguments, a fact
+that doesn't fit) comes back as a readable error result, because the model can usually fix its
+own mistake if it's told what the mistake was. A crash would end the conversation instead.
+
+These first tools only read or record case facts and call the deterministic M1 code. There is
+deliberately no tool that sends anything: outward-facing steps will go through an approval gate.
+"""
+
+import json
+import logging
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic_core import to_jsonable_python
+
+from fraud_recovery.case import Case, FactsRejected, FactsUpdate
+from fraud_recovery.contacts import Contact, load_contact_book
+from fraud_recovery.deadlines import CaseFacts, compensation_eligibility, is_older_rules_case
+from fraud_recovery.llm import ToolCall, ToolResult, ToolSpec
+from fraud_recovery.planner import format_inr, plan_actions
+from fraud_recovery.regime import Regime
+from fraud_recovery.rules import load_rule_book
+
+log = logging.getLogger(__name__)
+
+
+class ToolError(Exception):
+    """An expected failure, such as a missing fact. The message is shown to the model."""
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    args: type[BaseModel]
+    run: Callable[[Case, Any], object]  # (case, validated args) -> a str or JSON-able value
+
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.name,
+            description=self.description,
+            input_schema=lean_schema(self.args.model_json_schema()),
+        )
+
+
+def lean_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Pydantic's JSON Schema without what the model doesn't need.
+
+    - `title` entries ("Transaction Date" for `transaction_date`) repeat the field names. They
+      are sent on every model call, and free tiers limit tokens per minute.
+    - `$ref` links into `$defs` are replaced by the definitions themselves; some providers
+      handle references badly, and a flat schema is easier for the model to read.
+    """
+    defs = schema.get("$defs", {})
+
+    def clean(node: Any) -> Any:
+        if isinstance(node, list):
+            return [clean(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node:
+            name = node["$ref"].removeprefix("#/$defs/")
+            return clean({**defs[name], **{k: v for k, v in node.items() if k != "$ref"}})
+        out = {}
+        for key, value in node.items():
+            if key in ("title", "$defs"):
+                continue
+            if key == "properties":  # keys here are field names, which may be anything
+                out[key] = {name: clean(sub) for name, sub in value.items()}
+            else:
+                out[key] = clean(value)
+        return out
+
+    return clean(schema)
+
+
+class ToolRegistry:
+    def __init__(self, tools: Iterable[Tool]) -> None:
+        self._tools: dict[str, Tool] = {}
+        for tool in tools:
+            if tool.name in self._tools:
+                raise ValueError(f"duplicate tool name: {tool.name}")
+            self._tools[tool.name] = tool
+
+    @property
+    def names(self) -> list[str]:
+        return list(self._tools)
+
+    def specs(self) -> tuple[ToolSpec, ...]:
+        return tuple(tool.spec() for tool in self._tools.values())
+
+    def execute(self, call: ToolCall, case: Case) -> ToolResult:
+        """Run one tool call. Never raises: every failure becomes an error result."""
+
+        def error(text: str) -> ToolResult:
+            return ToolResult(tool_call_id=call.id, name=call.name, content=text, is_error=True)
+
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return error(f"Unknown tool {call.name!r}. Available tools: {', '.join(self.names)}.")
+        try:
+            args = tool.args.model_validate(call.arguments)
+        except ValidationError as exc:
+            return error(f"Invalid arguments for {call.name}: {_explain(exc)}")
+        try:
+            output = tool.run(case, args)
+        except ToolError as exc:
+            return error(str(exc))
+        except Exception:
+            # A bug on our side. Log the details for us; tell the model only that it failed.
+            log.exception("tool %s crashed", call.name)
+            return error(f"{call.name} failed because of an internal error. Don't retry it.")
+        content = output if isinstance(output, str) else _to_json(output)
+        return ToolResult(tool_call_id=call.id, name=call.name, content=content)
+
+
+def _to_json(value: object) -> str:
+    # Dates become "2027-01-03", Decimals become "40000". ensure_ascii=False keeps "₹" readable
+    # (and cheaper in tokens than "₹").
+    return json.dumps(to_jsonable_python(value), ensure_ascii=False)
+
+
+def _explain(error: ValidationError) -> str:
+    parts = []
+    for item in error.errors(include_url=False, include_input=False):
+        where = ".".join(str(part) for part in item["loc"]) or "arguments"
+        parts.append(f"{where}: {item['msg']}")
+    return "; ".join(parts)
+
+
+# ---------------------------------------------------------------------------------- the tools
+
+
+class NoArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def _require_facts(case: Case) -> CaseFacts:
+    facts = case.facts
+    if facts is None:
+        raise ToolError(
+            f"Not enough facts yet. Still needed: {', '.join(case.missing())}. "
+            "Ask the victim, then call record_facts."
+        )
+    return facts
+
+
+def _rules_label(regime: Regime | None) -> str | None:
+    match regime:
+        case Regime.RBI_2026:
+            return "RBI 2026 rules (frauds on or after 1 Jan 2027)"
+        case Regime.RBI_2017:
+            return "older RBI rules (2017 circular, frauds before 1 Jan 2027)"
+    return None
+
+
+def get_case(case: Case, args: NoArgs) -> dict[str, object]:
+    return {
+        "today": case.today,
+        "facts": case.known,
+        "still_needed": case.missing(),
+        "rules": _rules_label(case.regime),
+    }
+
+
+def record_facts(case: Case, args: FactsUpdate) -> dict[str, object]:
+    try:
+        saved = case.record(args)
+    except FactsRejected as exc:
+        raise ToolError(f"Nothing was saved: {exc}.") from None
+    return {"saved": saved, "still_needed": case.missing(), "rules": _rules_label(case.regime)}
+
+
+def get_action_plan(case: Case, args: NoArgs) -> dict[str, object]:
+    facts = _require_facts(case)
+    rules = load_rule_book()
+    contacts = load_contact_book()
+    actions = []
+    for action in plan_actions(facts, case.today):
+        actions.append(
+            {
+                "step": action.kind,
+                "status": action.status,
+                "title": action.title,
+                "detail": action.detail,
+                "due": action.due,
+                "latest_possible": action.latest_possible,
+                "available_from": action.available_from,
+                "citations": [
+                    {"rule_id": rule_id, "citation": rules.citation(rule_id)}
+                    for rule_id in action.rule_ids
+                ],
+                "contacts": [_contact(contacts.contact(cid)) for cid in action.contact_ids],
+            }
+        )
+    return {"today": case.today, "rules": _rules_label(case.regime), "actions": actions}
+
+
+def check_compensation(case: Case, args: NoArgs) -> dict[str, object]:
+    facts = _require_facts(case)
+    if is_older_rules_case(facts):
+        raise ToolError(
+            "The compensation scheme covers only frauds on or after 1 Jan 2027. "
+            "This case is under the older rules, so it doesn't apply."
+        )
+    result = compensation_eligibility(facts, case.today)
+    rules = load_rule_book()
+    return {
+        "status": result.status,
+        "reasons": result.reasons,
+        "estimate": format_inr(result.estimate_inr) if result.estimate_inr is not None else None,
+        "citations": [
+            {"rule_id": rule_id, "citation": rules.citation(rule_id)} for rule_id in result.rule_ids
+        ],
+        "note": "The bank makes the final decision.",
+    }
+
+
+class SearchRulesArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(
+        min_length=2, max_length=200, description="Plain words, e.g. 'bank deadline to resolve'"
+    )
+    limit: int = Field(default=5, ge=1, le=10)
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+_STOPWORDS = frozenset(
+    "a an and any are at be by can do does for from has have how i if in is it me my of on or"
+    " that the this to was what when which who with you your".split()
+)
+
+
+def _words(text: str) -> set[str]:
+    # A crude stem (drop a final "s") so "deadlines" finds "deadline".
+    return {
+        word[:-1] if len(word) > 3 and word.endswith("s") else word
+        for word in _WORD.findall(text.lower())
+        if word not in _STOPWORDS
+    }
+
+
+def search_rules(case: Case, args: SearchRulesArgs) -> dict[str, object]:
+    """Keyword search over the rule cards that apply to this case.
+
+    A word in a card's title counts double, because the title says what the card is about.
+    Deliberately simple: the rule book is small and well titled. The evaluation will show
+    whether anything smarter (embeddings, hybrid search) is needed.
+    """
+    rules = load_rule_book()
+    query = _words(args.query)
+    scored = []
+    for card in rules.cards.values():
+        if case.regime is not None and card.regime not in (None, case.regime):
+            continue  # the other regime's rules don't apply to this case
+        body = _words(f"{card.id.replace('_', ' ')} {card.summary}")
+        score = 2 * len(query & _words(card.title)) + len(query & body)
+        if score:
+            scored.append((score, card))
+    scored.sort(key=lambda pair: -pair[0])  # stable: ties keep the rule book's order
+    return {
+        "results": [
+            {
+                "rule_id": card.id,
+                "title": card.title,
+                "summary": card.summary,
+                "quote": card.quote,
+                "citation": rules.citation(card.id),
+            }
+            for _, card in scored[: args.limit]
+        ]
+    }
+
+
+class ContactArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    contact_ids: list[str] | None = Field(
+        default=None, description="Ids from an action plan; leave out to list every contact"
+    )
+
+
+def _contact(contact: Contact) -> dict[str, object]:
+    return {
+        "contact_id": contact.id,
+        "name": contact.name,
+        "kind": contact.kind,
+        "value": contact.value,
+        "purpose": contact.purpose,
+        "hours": contact.hours,
+    }
+
+
+def get_official_contacts(case: Case, args: ContactArgs) -> dict[str, object]:
+    book = load_contact_book()
+    ids = args.contact_ids if args.contact_ids is not None else list(book.contacts)
+    unknown = [cid for cid in ids if cid not in book.contacts]
+    if unknown:
+        raise ToolError(
+            f"Unknown contact ids: {', '.join(unknown)}. Known ids: {', '.join(book.contacts)}."
+        )
+    return {"contacts": [_contact(book.contact(cid)) for cid in ids]}
+
+
+def default_tools() -> list[Tool]:
+    return [
+        Tool(
+            "get_case",
+            "The facts recorded for this case so far, which required facts are still missing, "
+            "and which set of RBI rules applies.",
+            NoArgs,
+            get_case,
+        ),
+        Tool(
+            "record_facts",
+            "Save facts the victim has told you. Pass only the fields you learned; dates as "
+            "YYYY-MM-DD. Pass null to remove a fact the victim corrected. Inconsistent facts "
+            "are refused with the reason, and nothing is saved.",
+            FactsUpdate,
+            record_facts,
+        ),
+        Tool(
+            "get_action_plan",
+            "The victim's checklist, most urgent first: each step's status, exact dates, the "
+            "rules it relies on and the official contacts to use. Needs the transaction date "
+            "and the amount lost.",
+            NoArgs,
+            get_action_plan,
+        ),
+        Tool(
+            "check_compensation",
+            "Whether the victim may get RBI's one-time compensation (frauds on or after "
+            "1 Jan 2027), the estimated amount, and what is still needed to qualify.",
+            NoArgs,
+            check_compensation,
+        ),
+        Tool(
+            "search_rules",
+            "Search the verified RBI rule cards that apply to this case. Use it before saying "
+            "anything about the rules; cite the citation text it returns.",
+            SearchRulesArgs,
+            search_rules,
+        ),
+        Tool(
+            "get_official_contacts",
+            "Verified official phone numbers, websites, emails and addresses. Never give the "
+            "victim a contact that this tool or the action plan did not return.",
+            ContactArgs,
+            get_official_contacts,
+        ),
+    ]
+
+
+def default_registry() -> ToolRegistry:
+    return ToolRegistry(default_tools())
