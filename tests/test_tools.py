@@ -264,3 +264,22 @@ def test_official_contacts_all_or_by_id():
     assert one["contacts"][0]["value"] == "1930"
     result = run(new_case(), "get_official_contacts", contact_ids=["bank_helpline"])
     assert result.is_error and "Unknown contact ids: bank_helpline" in result.content
+
+
+def test_record_facts_ignores_nulls_and_forgets_only_on_request():
+    case = known_case()
+    # Seen live: a model that didn't know the saved facts sent these nulls, which used to delete.
+    result = run(case, "record_facts", transaction_date=None, gross_loss_inr=None)
+    assert result.is_error and result.content.startswith("Nothing was saved:")
+    assert case.facts is not None
+    run_ok(case, "record_facts", reported_to_bank_on="2027-01-04")
+    out = run_ok(case, "record_facts", forget=["reported_to_bank_on"])
+    assert out["forgotten"] == ["reported_to_bank_on"]
+    assert "reported_to_bank_on" not in case.known
+
+
+def test_forget_is_an_enum_of_fact_names_in_the_schema():
+    spec = next(s for s in default_registry().specs() if s.name == "record_facts")
+    forget = spec.input_schema["properties"]["forget"]
+    assert forget["type"] == "array"
+    assert "transaction_date" in forget["items"]["enum"]

@@ -57,11 +57,37 @@ def test_unknown_facts_and_empty_updates_are_refused():
         Case(today=TODAY).record({})
 
 
-def test_none_removes_a_fact():
+def test_none_changes_nothing():
+    # Seen live: a model that didn't know the saved facts sent null for them. When null meant
+    # "delete", that wiped the transaction date and the amount.
+    known = {"transaction_date": FRAUD, "gross_loss_inr": Decimal(40000)}
+    case = Case(today=TODAY, known=dict(known))
+    with pytest.raises(FactsRejected, match="no facts"):
+        case.record({"transaction_date": None, "gross_loss_inr": None})
+    assert case.known == known
+    assert case.record({"reported_to_bank_on": "2027-01-04", "gross_loss_inr": None}) == [
+        "reported_to_bank_on"
+    ]
+    assert case.known["gross_loss_inr"] == Decimal(40000)
+
+
+def test_forget_deletes_a_fact():
     case = Case(today=TODAY, known={"transaction_date": FRAUD, "gross_loss_inr": Decimal(40000)})
     case.record({"reported_to_bank_on": "2027-01-03"})
-    case.record({"reported_to_bank_on": None})  # "sorry, I haven't reported it yet"
+    assert case.record({"forget": ["reported_to_bank_on"]}) == []  # "sorry, not reported yet"
     assert "reported_to_bank_on" not in case.known
+
+
+def test_forget_is_checked_like_any_update():
+    case = Case(today=TODAY, known={"transaction_date": FRAUD, "gross_loss_inr": Decimal(40000)})
+    with pytest.raises(FactsRejected, match="forget"):
+        case.record({"forget": ["upi_id"]})
+    with pytest.raises(FactsRejected, match="given and forgotten at once"):
+        case.record({"reported_to_bank_on": "2027-01-04", "forget": ["reported_to_bank_on"]})
+    case.record({"reported_to_bank_on": "2027-01-04", "bank_complaint_number": "C1"})
+    with pytest.raises(FactsRejected):  # a complaint number needs a report to the bank
+        case.record({"forget": ["reported_to_bank_on"]})
+    assert case.known["reported_to_bank_on"] == TODAY
 
 
 def test_cross_checks_run_once_the_required_facts_are_known():
@@ -74,4 +100,4 @@ def test_cross_checks_run_once_the_required_facts_are_known():
 
 def test_the_update_model_covers_every_fact():
     # If CaseFacts gains a field, the record_facts tool must learn it too.
-    assert set(FactsUpdate.model_fields) == set(CaseFacts.model_fields)
+    assert set(FactsUpdate.model_fields) - {"forget"} == set(CaseFacts.model_fields)

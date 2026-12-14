@@ -182,7 +182,10 @@ def record_facts(case: Case, args: FactsUpdate) -> dict[str, object]:
         saved = case.record(args)
     except FactsRejected as exc:
         raise ToolError(f"Nothing was saved: {exc}.") from None
-    return {"saved": saved, "still_needed": case.missing(), "rules": _rules_label(case.regime)}
+    out: dict[str, object] = {"saved": saved}
+    if args.forget:
+        out["forgotten"] = sorted(args.forget)
+    return out | {"still_needed": case.missing(), "rules": _rules_label(case.regime)}
 
 
 def get_action_plan(case: Case, args: NoArgs) -> dict[str, object]:
@@ -355,8 +358,8 @@ def default_tools() -> list[Tool]:
         Tool(
             "record_facts",
             "Save facts the victim has told you. Pass only the fields you learned; dates as "
-            "YYYY-MM-DD. Pass null to remove a fact the victim corrected. Inconsistent facts "
-            "are refused with the reason, and nothing is saved.",
+            "YYYY-MM-DD. null changes nothing; to delete a fact the victim says was wrong, list "
+            "it in forget. Inconsistent facts are refused with the reason, and nothing is saved.",
             FactsUpdate,
             record_facts,
         ),
