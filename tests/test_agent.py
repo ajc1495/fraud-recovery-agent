@@ -138,6 +138,8 @@ def test_the_step_limit_stops_a_looping_model():
 def test_a_model_failure_gives_a_safe_reply():
     result = turn(FakeLLM([LLMError("provider down")]), Case(today=TODAY), "hello")
     assert result.stopped == "llm_error"
+    assert result.error == "provider down"  # for the logs, not for the victim
+    assert "provider down" not in result.reply
     assert "1930" in result.reply
     assert_valid_history(result.messages)
 
@@ -151,6 +153,7 @@ class _HungModel:
 def test_a_hung_model_call_times_out():
     result = turn(_HungModel(), Case(today=TODAY), "hello", llm_timeout_s=0.01)
     assert result.stopped == "llm_error"
+    assert result.error == "no answer within 0.01 s"
 
 
 def test_tool_calls_cut_off_by_the_length_limit_are_not_run():

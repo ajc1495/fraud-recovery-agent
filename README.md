@@ -30,15 +30,18 @@ order and by when, prepares every complaint, and stays with the case until it cl
 - **Action planner** ([`planner.py`](src/fraud_recovery/planner.py)): turns the facts of a case into the victim's
   ordered checklist (what to do now, what the bank owes and by when, what comes next) with rule citations.
 
-**The agent** (milestone M2, in progress). Tested with a scripted fake model so far; real models come next.
+**The agent** (milestone M2, in progress). It runs on a real model (Groq's free tier) from the terminal, and every test
+runs on a scripted fake model.
 
 - **LLM interface** ([`llm.py`](src/fraud_recovery/llm.py)): a small, provider-neutral message format, so any model can
-  be plugged in through an adapter.
+  be plugged in through an adapter. The first adapter ([`openai_compat.py`](src/fraud_recovery/openai_compat.py)) speaks
+  the OpenAI-style API used by Groq, with retries and backoff for rate limits.
 - **Tools** ([`tools.py`](src/fraud_recovery/tools.py)): record the case facts, get the action plan, check compensation,
   search the rule cards, look up official contacts. A tool never crashes the agent: errors go back to the model as readable
   results so it can correct itself.
 - **Agent loop** ([`agent.py`](src/fraud_recovery/agent.py)): written by hand, with no agent framework. It has a step limit,
   timeouts, a safe fallback reply that still points to the official helpline, and a record of every tool call for evaluation.
+- **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
 
 ## How it works (planned)
 
@@ -91,3 +94,21 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 ```
+
+### Talk to the agent
+
+Get a free API key at [console.groq.com/keys](https://console.groq.com/keys) and put it in a file called `.env` in
+the project folder (it is gitignored, so it never gets committed):
+
+```
+GROQ_API_KEY=gsk_...
+```
+
+Then start a chat. `--today` pretends it is another day, so the rules for frauds from 1 January 2027 can be tried now:
+
+```powershell
+python -m fraud_recovery chat --today 2027-01-04
+```
+
+Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about
+100 requests a day; switch with `--model openai/gpt-oss-20b` or `--model qwen/qwen3.8-27b` when one runs out.

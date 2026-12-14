@@ -106,6 +106,11 @@ class ToolRegistry:
         tool = self._tools.get(call.name)
         if tool is None:
             return error(f"Unknown tool {call.name!r}. Available tools: {', '.join(self.names)}.")
+        if call.arguments_error is not None:
+            return error(
+                f"The arguments for {call.name} were not a valid JSON object "
+                f"({call.arguments_error}). Send them again."
+            )
         try:
             args = tool.args.model_validate(call.arguments)
         except ValidationError as exc:
@@ -148,7 +153,8 @@ def _require_facts(case: Case) -> CaseFacts:
     if facts is None:
         raise ToolError(
             f"Not enough facts yet. Still needed: {', '.join(case.missing())}. "
-            "Ask the victim, then call record_facts."
+            "If the victim already gave them, save them with record_facts now; "
+            "otherwise ask the victim."
         )
     return facts
 
@@ -176,7 +182,10 @@ def record_facts(case: Case, args: FactsUpdate) -> dict[str, object]:
         saved = case.record(args)
     except FactsRejected as exc:
         raise ToolError(f"Nothing was saved: {exc}.") from None
-    return {"saved": saved, "still_needed": case.missing(), "rules": _rules_label(case.regime)}
+    out: dict[str, object] = {"saved": saved}
+    if args.forget:
+        out["forgotten"] = sorted(args.forget)
+    return out | {"still_needed": case.missing(), "rules": _rules_label(case.regime)}
 
 
 def get_action_plan(case: Case, args: NoArgs) -> dict[str, object]:
@@ -213,15 +222,41 @@ def check_compensation(case: Case, args: NoArgs) -> dict[str, object]:
         )
     result = compensation_eligibility(facts, case.today)
     rules = load_rule_book()
-    return {
+    rule_ids = (*result.rule_ids, *_LIABILITY_RULES)
+    out: dict[str, object] = {
+        # First, so the model reads the condition before the status. In a live test it told a
+        # victim who wasn't at fault "you are eligible" and to ask for the form right away.
+        "applies_only_if": COMPENSATION_CONDITION,
         "status": result.status,
         "reasons": result.reasons,
         "estimate": format_inr(result.estimate_inr) if result.estimate_inr is not None else None,
         "citations": [
-            {"rule_id": rule_id, "citation": rules.citation(rule_id)} for rule_id in result.rule_ids
+            {"rule_id": rule_id, "citation": rules.citation(rule_id)} for rule_id in rule_ids
         ],
         "note": "The bank makes the final decision.",
     }
+    if result.status == "possible":
+        # Seen live: the victim said "never claimed before", the model didn't save it, and this
+        # tool still listed it as open.
+        out["next"] = (
+            "If the victim already told you any of these, save it with record_facts and call "
+            "check_compensation again; otherwise ask the victim or tell them what to do."
+        )
+    return out
+
+
+COMPENSATION_CONDITION = (
+    "the bank finds the loss was due to the victim's negligence (for example, an OTP or PIN was "
+    "shared). A victim who wasn't negligent has zero liability instead and gets the full amount "
+    "back: always if the bank was at fault, and for a third-party fraud if it was reported to the "
+    "bank within 5 calendar days. Once the bank receives the compensation application form, the "
+    "bank has 5 calendar days to pay."
+)
+_LIABILITY_RULES = (
+    "rbi2026.customer_negligence_liability",
+    "rbi2026.zero_liability_bank_negligence",
+    "rbi2026.zero_liability_third_party",
+)
 
 
 class SearchRulesArgs(BaseModel):
@@ -323,8 +358,8 @@ def default_tools() -> list[Tool]:
         Tool(
             "record_facts",
             "Save facts the victim has told you. Pass only the fields you learned; dates as "
-            "YYYY-MM-DD. Pass null to remove a fact the victim corrected. Inconsistent facts "
-            "are refused with the reason, and nothing is saved.",
+            "YYYY-MM-DD. null changes nothing; to delete a fact the victim says was wrong, list "
+            "it in forget. Inconsistent facts are refused with the reason, and nothing is saved.",
             FactsUpdate,
             record_facts,
         ),
@@ -339,7 +374,8 @@ def default_tools() -> list[Tool]:
         Tool(
             "check_compensation",
             "Whether the victim may get RBI's one-time compensation (frauds on or after "
-            "1 Jan 2027), the estimated amount, and what is still needed to qualify.",
+            "1 Jan 2027; only if the bank finds the victim negligent), the estimated amount, "
+            "and what is still needed to qualify.",
             NoArgs,
             check_compensation,
         ),

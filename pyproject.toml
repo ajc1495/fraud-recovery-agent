@@ -8,7 +8,7 @@ version = "0.0.1"
 description = "An AI case agent that guides victims of digital banking fraud in India from the first hour to resolution."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.7"]
+dependencies = ["pydantic>=2.7", "httpx>=0.27", "python-dotenv>=1.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.8"]

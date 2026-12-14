@@ -1,0 +1,57 @@
+"""Which model to use, and where its API key comes from.
+
+Keys live in environment variables. For local development they can sit in a `.env` file in the
+directory you run from; `.env` is gitignored, so a key can't be committed by accident. In
+production the host sets the variables instead, and no file is needed.
+
+Switching models is a config change: `--provider` and `--model` on the command line.
+"""
+
+import os
+from dataclasses import dataclass
+
+from dotenv import find_dotenv, load_dotenv
+
+from fraud_recovery.openai_compat import OpenAICompatibleLLM
+
+
+@dataclass(frozen=True)
+class Provider:
+    base_url: str
+    key_variable: str
+    default_model: str
+    get_key_at: str
+
+
+# Groq's free tier (checked 2026-12-15): 100 requests a day per model and 8,000 tokens a minute.
+# These three models handled our tool calls correctly; each has its own daily quota.
+GROQ_MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+
+PROVIDERS = {
+    "groq": Provider(
+        base_url="https://api.groq.com/openai/v1",
+        key_variable="GROQ_API_KEY",
+        default_model=GROQ_MODELS[0],
+        get_key_at="https://console.groq.com/keys",
+    ),
+}
+
+
+class ConfigError(Exception):
+    """The setup is incomplete, e.g. a missing key. The message says how to fix it."""
+
+
+def make_llm(provider: str = "groq", model: str | None = None) -> OpenAICompatibleLLM:
+    if provider not in PROVIDERS:
+        raise ConfigError(f"unknown provider {provider!r}; choose from {', '.join(PROVIDERS)}")
+    settings = PROVIDERS[provider]
+    load_dotenv(find_dotenv(usecwd=True))  # doesn't override variables that are already set
+    api_key = os.environ.get(settings.key_variable, "").strip()
+    if not api_key:
+        raise ConfigError(
+            f"{settings.key_variable} is not set. Create a key at {settings.get_key_at} and put "
+            f"it in a .env file as {settings.key_variable}=..."
+        )
+    return OpenAICompatibleLLM(
+        base_url=settings.base_url, api_key=api_key, model=model or settings.default_model
+    )

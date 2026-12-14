@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 from pydantic import BaseModel
 
-from fraud_recovery.case import Case
+from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import BankOutcome
 from fraud_recovery.llm import ToolCall
@@ -67,6 +67,13 @@ def test_bad_arguments_are_explained():
     result = run(new_case(), "record_facts", gross_loss_inr="a lot")
     assert result.is_error
     assert result.content.startswith("Invalid arguments for record_facts: gross_loss_inr")
+
+
+def test_arguments_the_adapter_couldnt_read_are_an_error():
+    call = ToolCall(id="c1", name="get_case", arguments_error="Expecting value")
+    result = default_registry().execute(call, new_case())
+    assert result.is_error
+    assert "not a valid JSON object (Expecting value)" in result.content
 
 
 def test_unexpected_arguments_are_refused():
@@ -165,6 +172,8 @@ def test_the_plan_needs_the_required_facts_first():
     result = run(new_case(transaction_date=FRAUD), "get_action_plan")
     assert result.is_error
     assert "Still needed: gross_loss_inr" in result.content
+    # Seen live: "Ask the victim" alone made the model re-ask facts the victim had just given.
+    assert "already gave them, save them with record_facts" in result.content
 
 
 def test_the_plan_resolves_citations_and_contacts():
@@ -184,12 +193,36 @@ def test_the_plan_resolves_citations_and_contacts():
 
 def test_compensation_for_a_2027_fraud():
     out = run_ok(known_case(), "check_compensation")
+    # The condition comes first: seen live, "eligible" alone read as "you'll get ₹25,000".
+    assert next(iter(out)) == "applies_only_if"
+    assert "negligence" in out["applies_only_if"]
+    assert "gets the full amount back" in out["applies_only_if"]
     assert out["status"] == "possible"
     assert out["estimate"] == "₹25,000"  # 85% of ₹40,000 is more than the ₹25,000 cap
     assert {c["rule_id"] for c in out["citations"]} == {
         "rbi2026.compensation",
         "rbi2026.compensation_period",
+        "rbi2026.customer_negligence_liability",
+        "rbi2026.zero_liability_bank_negligence",
+        "rbi2026.zero_liability_third_party",
     }
+    # Seen live: "never claimed before" was said but not saved, so it stayed open.
+    assert "save it with record_facts" in out["next"]
+
+
+def test_compensation_without_open_points_has_no_next_hint():
+    case = known_case()
+    case.record(
+        FactsUpdate(
+            compensation_claimed_before=False,
+            victim_is_individual=True,
+            reported_to_bank_on=TODAY,
+            reported_to_ncrp_on=TODAY,
+        )
+    )
+    out = run_ok(case, "check_compensation")
+    assert out["status"] == "eligible"
+    assert "next" not in out
 
 
 def test_no_compensation_under_the_older_rules():
@@ -231,3 +264,22 @@ def test_official_contacts_all_or_by_id():
     assert one["contacts"][0]["value"] == "1930"
     result = run(new_case(), "get_official_contacts", contact_ids=["bank_helpline"])
     assert result.is_error and "Unknown contact ids: bank_helpline" in result.content
+
+
+def test_record_facts_ignores_nulls_and_forgets_only_on_request():
+    case = known_case()
+    # Seen live: a model that didn't know the saved facts sent these nulls, which used to delete.
+    result = run(case, "record_facts", transaction_date=None, gross_loss_inr=None)
+    assert result.is_error and result.content.startswith("Nothing was saved:")
+    assert case.facts is not None
+    run_ok(case, "record_facts", reported_to_bank_on="2027-01-04")
+    out = run_ok(case, "record_facts", forget=["reported_to_bank_on"])
+    assert out["forgotten"] == ["reported_to_bank_on"]
+    assert "reported_to_bank_on" not in case.known
+
+
+def test_forget_is_an_enum_of_fact_names_in_the_schema():
+    spec = next(s for s in default_registry().specs() if s.name == "record_facts")
+    forget = spec.input_schema["properties"]["forget"]
+    assert forget["type"] == "array"
+    assert "transaction_date" in forget["items"]["enum"]

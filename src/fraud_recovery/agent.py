@@ -79,6 +79,7 @@ class TurnResult(BaseModel):
     tool_calls: tuple[ToolCallRecord, ...]
     model_calls: int
     usage: Usage
+    error: str | None = None  # why the model failed, for logs (never shown to the victim)
 
 
 _CUT_OFF = (
@@ -103,7 +104,9 @@ class Agent:
         records: list[ToolCallRecord] = []
         usage = Usage()
 
-        def finish(reply: str, stopped: StopKind, model_calls: int) -> TurnResult:
+        def finish(
+            reply: str, stopped: StopKind, model_calls: int, error: str | None = None
+        ) -> TurnResult:
             return TurnResult(
                 reply=reply,
                 stopped=stopped,
@@ -111,6 +114,7 @@ class Agent:
                 tool_calls=tuple(records),
                 model_calls=model_calls,
                 usage=usage,
+                error=error,
             )
 
         for step in range(1, self.config.max_steps + 1):
@@ -119,10 +123,11 @@ class Agent:
                 response = await asyncio.wait_for(
                     self.llm.complete(request), timeout=self.config.llm_timeout_s
                 )
-            except (LLMError, TimeoutError):
+            except (LLMError, TimeoutError) as exc:
+                error = str(exc) or f"no answer within {self.config.llm_timeout_s:g} s"
                 reply = _fallback_reply("Sorry, something went wrong on my side.")
                 messages.append(AssistantMessage(text=reply))
-                return finish(reply, "llm_error", step)
+                return finish(reply, "llm_error", step, error)
 
             usage += response.usage
             message = response.message

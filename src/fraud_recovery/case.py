@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -24,12 +24,14 @@ from fraud_recovery.deadlines import BankOutcome, CaseFacts
 from fraud_recovery.regime import Regime, regime_for
 
 REQUIRED_FACTS = ("transaction_date", "gross_loss_inr")
+# Every fact name, so the `forget` list shows up as an enum in the tool's JSON Schema.
+FactName = Literal[tuple(CaseFacts.model_fields)]  # type: ignore[valid-type]
 
 
 # This is also the input of the record_facts tool. Its docstring and field descriptions end up
 # in the JSON Schema the model sees, so they are written for the model: they are instructions.
 class FactsUpdate(BaseModel):
-    """Facts about the case. Give only the ones you learned."""
+    """Facts about the case. Give only the ones you learned; null changes nothing."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -85,6 +87,12 @@ class FactsUpdate(BaseModel):
     ombudsman_filed_on: date | None = Field(
         default=None, description="Date a complaint was filed with the RBI Ombudsman"
     )
+    # Deleting is explicit. When null meant "delete", a live run wiped the transaction date and
+    # the amount: the model didn't know they were saved and sent null for "unknown".
+    forget: list[FactName] = Field(  # type: ignore[valid-type]
+        default_factory=list,
+        description="Facts the victim says were wrong or untrue, to delete",
+    )
 
 
 class FactsRejected(ValueError):
@@ -115,19 +123,24 @@ class Case:
     def record(self, update: Mapping[str, Any] | FactsUpdate) -> list[str]:
         """Merge new facts into the case and return the names that were given.
 
-        A value of None removes that fact (a correction). Raises FactsRejected, and changes
-        nothing, if a value is invalid or the facts would no longer fit together.
+        None means "not known" and changes nothing; the names in `forget` are deleted (a
+        correction). Raises FactsRejected, and changes nothing, if a value is invalid or the facts
+        would no longer fit together.
         """
         try:
             checked = FactsUpdate.model_validate(update)
         except ValidationError as error:
             raise FactsRejected(_explain(error)) from None
-        given = checked.model_dump(exclude_unset=True)  # only the fields actually passed
-        if not given:
+        passed = checked.model_dump(exclude_unset=True, exclude={"forget"})
+        given = {name: value for name, value in passed.items() if value is not None}
+        forget = set(checked.forget)
+        if clash := sorted(forget & given.keys()):
+            raise FactsRejected(f"{', '.join(clash)}: given and forgotten at once")
+        if not given and not forget:
             raise FactsRejected("no facts were given")
 
-        merged = {**self.known, **given}
-        merged = {name: value for name, value in merged.items() if value is not None}
+        merged = {name: value for name, value in self.known.items() if name not in forget}
+        merged |= given
         for name, value in merged.items():
             if isinstance(value, date) and value > self.today:
                 raise FactsRejected(f"{name} ({value}) is after today ({self.today})")

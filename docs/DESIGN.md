@@ -175,7 +175,7 @@ Only code moves a case between stages, and only along allowed edges.
 
 | Component | What it does | LLM or code |
 |---|---|---|
-| **LLM interface** ✅ (v0: fake model) | Our own small, hand-built interface with interchangeable adapters: a fake model for tests (scripted replies, $0), Claude through the official SDK, and one adapter for OpenAI-style APIs (Groq, Gemini, local Ollama). Tool calls are converted to one internal format. Switching models is a config change | Code |
+| **LLM interface** ✅ (v0: fake model, Groq) | Our own small, hand-built interface with interchangeable adapters: a fake model for tests (scripted replies, $0), Claude through the official SDK, and one adapter for OpenAI-style APIs (Groq, Gemini, local Ollama). Tool calls are converted to one internal format. Switching models is a config change | Code |
 | **Case orchestrator** | Runs the state machine; for each turn, decides the stage, which tools the agent gets, and what context to load | Code |
 | **Agent loop** ✅ (v0) | Our own loop over the LLM API: call the model, run the requested tools, feed back results, repeat until it replies. Includes step limits, timeouts and a safe fallback reply. Tools run one at a time in the order asked, because some write to the case; parallel execution can come later for slow, read-only tools | Code + LLM |
 | **Rules KB** ✅ | Rule cards curated from primary sources: id, plain-English summary, exact quote where available, source, paragraph, regime, date checked | Code (data) |
@@ -224,7 +224,10 @@ schema that never raises: errors come back as readable results the model can act
    of that exact content (section 3). The gate is **code, not a prompt instruction**: the LLM can only propose actions and has no tool
    that sends anything. The approval screen highlights the key facts (amount, dates, complaint numbers) so a quick tap is still an informed one.
 5. **Honesty.** "Assistance, not legal advice." Every rule-based claim cites a rule card. It says so when the law is unclear,
-   never promises recovery, and points to free official help.
+   never promises recovery, and points to free official help. The first real runs showed why prompting alone isn't enough: the
+   model attached claims to real paragraph numbers that those paragraphs don't make (a "24-hour" limit that no card states). So
+   the output gate will (a) let the model refer to rule cards only by id, with code writing the citation and refusing any id no
+   tool returned in that turn, and (b) check that every number, amount and time limit in a reply appears in a tool result.
 6. **Privacy: the DPDP Act applies to us.** We hold financial personal data, so: data minimization, masking (show only the last 4 digits),
    encryption at rest, a clear notice, deletion after a case closes, and no use of case data for training. Check the LLM provider's retention terms.
 
@@ -284,7 +287,7 @@ A small PDF library for the evidence pack (chosen in M3).
 | Where | Model | Cost |
 |---|---|---|
 | Unit tests and CI | Fake model with scripted replies | $0 |
-| Day-to-day development | Free tiers (Groq, Gemini), **synthetic data only** (free-tier terms may allow prompt reuse) | $0 |
+| Day-to-day development | Free tiers (Groq, Gemini), **synthetic data only** (free-tier terms may allow prompt reuse). Groq's free tier, checked December 2026: 100 requests a day per model and 8,000 tokens a minute; about 3 requests per agent turn | $0 |
 | Live app and final evaluation | Claude Haiku 5.5: $0.10 / $0.50 per million tokens (input / output) | ≈ $0.05–0.10 per case; final eval ≈ $10–15 |
 | Optional | A small Claude Opus 5.5 comparison ($4 / $20 per million) on ~10 scenarios | ≈ $10, decide at M6 |
 
