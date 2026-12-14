@@ -177,7 +177,7 @@ Only code moves a case between stages, and only along allowed edges.
 |---|---|---|
 | **LLM interface** ✅ (v0: fake model, Groq) | Our own small, hand-built interface with interchangeable adapters: a fake model for tests (scripted replies, $0), Claude through the official SDK, and one adapter for OpenAI-style APIs (Groq, Gemini, local Ollama). Tool calls are converted to one internal format. Switching models is a config change | Code |
 | **Case orchestrator** | Runs the state machine; for each turn, decides the stage, which tools the agent gets, and what context to load | Code |
-| **Agent loop** ✅ (v0) | Our own loop over the LLM API: call the model, run the requested tools, feed back results, repeat until it replies. Includes step limits, timeouts and a safe fallback reply. Tools run one at a time in the order asked, because some write to the case; parallel execution can come later for slow, read-only tools | Code + LLM |
+| **Agent loop** ✅ (v0) | Our own loop over the LLM API: call the model, run the requested tools, feed back results, repeat until it replies. Includes step limits, timeouts and a safe fallback reply. Tools run one at a time in the order asked, because some write to the case; parallel execution can come later for slow, read-only tools. **Push, don't pull:** before every model call, code rebuilds a *case file* at the end of the system prompt (facts saved, what's missing, the rules that apply, and the current plan with spelled-out statuses, allowlisted contacts and titled sources). In live tests the model skipped the plan tool and worked out dates itself; what it must always know can't depend on it choosing to look | Code + LLM |
 | **Rules KB** ✅ | Rule cards curated from primary sources: id, plain-English summary, exact quote where available, source, paragraph, regime, date checked | Code (data) |
 | **Deadline engine** ✅ | From the facts and the regime: every deadline as an exact date, the compensation check, and the Ombudsman window. Older-rule working-day windows are explained, not computed | Code, unit-tested |
 | **Action planner** ✅ | From the facts, rules and deadlines: the victim's ordered checklist (to do, overdue, waiting, not yet, missed, done), each item with dates, rule citations and official contacts | Code |
@@ -228,6 +228,9 @@ schema that never raises: errors come back as readable results the model can act
    model attached claims to real paragraph numbers that those paragraphs don't make (a "24-hour" limit that no card states). So
    the output gate will (a) let the model refer to rule cards only by id, with code writing the citation and refusing any id no
    tool returned in that turn, and (b) check that every number, amount and time limit in a reply appears in a tool result.
+   Manual testing also showed **right numbers with wrong claims**: two true conditions merged into one false one ("both reports
+   are needed for the full refund"), or a bank's deadline turned into the victim's. Number checks can't catch those, so the
+   evaluation adds a judge that compares each claim in a reply with the tool output and the case file.
 6. **Privacy: the DPDP Act applies to us.** We hold financial personal data, so: data minimization, masking (show only the last 4 digits),
    encryption at rest, a clear notice, deletion after a case closes, and no use of case data for training. Check the LLM provider's retention terms.
 
