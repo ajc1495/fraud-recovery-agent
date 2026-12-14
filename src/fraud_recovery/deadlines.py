@@ -1,4 +1,5 @@
-"""Deadline engine for the RBI 2026 regime (transactions on or after 1 Jan 2027).
+"""Deadline engine: full support for RBI's 2026 rules (transactions on or after 1 Jan 2027), and
+escalation support for the older rules (transactions before that date).
 
 Pure, deterministic date arithmetic: no LLM ever computes a deadline.
 
@@ -15,6 +16,11 @@ escalate before the bank's time is really up. So:
 
 It also works out the window for escalating to the RBI Ombudsman (Ombudsman Scheme, 2026).
 
+The older rules count their reporting windows (3 and 7 working days) by the working schedule of the
+victim's home branch, which we can't know without a bank-holiday calendar. So for older cases we
+compute only the bank's 90 days and the Ombudsman window; the reporting rules are explained through
+rule cards instead.
+
 Rule references (paragraph numbers) point to cards in `data/rule_cards.toml`.
 """
 
@@ -30,6 +36,7 @@ from fraud_recovery.regime import Regime, regime_for
 REPORTING_WINDOW_DAYS = 5  # 76M zero liability; 76T(1)(b) compensation
 RESOLUTION_DAYS_DOMESTIC = 45  # 76Q
 RESOLUTION_DAYS_CROSS_BORDER = 60  # 76Q
+RESOLUTION_DAYS_OLDER_RULES = 90  # 2017 circular, para 10
 SHADOW_REVERSAL_DAYS = 5  # 76R, credit cards only
 COMPENSATION_PAYMENT_DAYS = 5  # 76T(5)
 
@@ -160,15 +167,21 @@ def bank_deadline(start: date, days: int) -> date:
     return start + timedelta(days=days)
 
 
+def is_older_rules_case(facts: CaseFacts) -> bool:
+    """True for transactions before 1 Jan 2027, which stay under the older (2017) rules."""
+    return regime_for(facts.transaction_date) is Regime.RBI_2017
+
+
 def _require_2026_regime(facts: CaseFacts) -> None:
-    if regime_for(facts.transaction_date) is not Regime.RBI_2026:
-        raise ValueError("this engine covers transactions on or after 1 Jan 2027 (RBI 2026 rules)")
+    if is_older_rules_case(facts):
+        raise ValueError("this covers transactions on or after 1 Jan 2027 (RBI 2026 rules)")
 
 
 def compensation_may_apply(facts: CaseFacts) -> bool:
     """Whether the hard facts leave the compensation scheme open (reporting aside)."""
     return (
-        facts.transaction_date <= COMPENSATION_LAST_FRAUD_DATE
+        not is_older_rules_case(facts)  # the scheme starts with frauds on 1 Jan 2027
+        and facts.transaction_date <= COMPENSATION_LAST_FRAUD_DATE
         and facts.gross_loss_inr <= COMPENSATION_MAX_GROSS_LOSS
         and facts.victim_is_individual is not False
         and facts.compensation_claimed_before is not True
@@ -176,8 +189,44 @@ def compensation_may_apply(facts: CaseFacts) -> bool:
 
 
 def compute_deadlines(facts: CaseFacts) -> list[Deadline]:
-    """Every legal deadline in the case, earliest first."""
-    _require_2026_regime(facts)
+    """Every legal deadline in the case that we can compute, earliest first."""
+    older = is_older_rules_case(facts)
+    deadlines = [] if older else _reporting_deadlines(facts)
+    if facts.reported_to_bank_on is not None:
+        deadlines.append(
+            _bank_owned(
+                DeadlineKind.BANK_RESOLUTION,
+                facts.reported_to_bank_on,
+                resolution_days(facts),
+                (_resolution_rule(facts),),
+            )
+        )
+        if facts.credit_card and not older:
+            deadlines.append(
+                _bank_owned(
+                    DeadlineKind.SHADOW_REVERSAL,
+                    facts.reported_to_bank_on,
+                    SHADOW_REVERSAL_DAYS,
+                    ("rbi2026.reversal",),
+                )
+            )
+    if facts.compensation_applied_on is not None and not older:
+        deadlines.append(
+            _bank_owned(
+                DeadlineKind.COMPENSATION_PAYMENT,
+                facts.compensation_applied_on,
+                COMPENSATION_PAYMENT_DAYS,
+                ("rbi2026.compensation",),
+            )
+        )
+    ombudsman = ombudsman_deadline(facts)
+    if ombudsman is not None:
+        deadlines.append(ombudsman)
+    return sorted(deadlines, key=lambda d: (d.due, d.kind))
+
+
+def _reporting_deadlines(facts: CaseFacts) -> list[Deadline]:
+    """The victim's 5-day reporting windows under the 2026 rules."""
     report_due, report_latest = victim_deadline(facts.transaction_date, REPORTING_WINDOW_DAYS)
     compensation_open = compensation_may_apply(facts)
 
@@ -203,44 +252,28 @@ def compute_deadlines(facts: CaseFacts) -> list[Deadline]:
                 rule_ids=("rbi2026.compensation",),
             )
         )
-    if facts.reported_to_bank_on is not None:
-        deadlines.append(
-            _bank_owned(
-                DeadlineKind.BANK_RESOLUTION, facts.reported_to_bank_on, resolution_days(facts)
-            )
-        )
-        if facts.credit_card:
-            deadlines.append(
-                _bank_owned(
-                    DeadlineKind.SHADOW_REVERSAL, facts.reported_to_bank_on, SHADOW_REVERSAL_DAYS
-                )
-            )
-    if facts.compensation_applied_on is not None:
-        deadlines.append(
-            _bank_owned(
-                DeadlineKind.COMPENSATION_PAYMENT,
-                facts.compensation_applied_on,
-                COMPENSATION_PAYMENT_DAYS,
-            )
-        )
-    ombudsman = ombudsman_deadline(facts)
-    if ombudsman is not None:
-        deadlines.append(ombudsman)
-    return sorted(deadlines, key=lambda d: (d.due, d.kind))
+    return deadlines
 
 
 def resolution_days(facts: CaseFacts) -> int:
-    """How long the bank has to resolve the complaint (76Q)."""
+    """How long the bank has to resolve the complaint (76Q; para 10 of the 2017 circular)."""
+    if is_older_rules_case(facts):
+        return RESOLUTION_DAYS_OLDER_RULES
     return RESOLUTION_DAYS_CROSS_BORDER if facts.cross_border else RESOLUTION_DAYS_DOMESTIC
+
+
+def _resolution_rule(facts: CaseFacts) -> str:
+    return "rbi2017.resolution_time" if is_older_rules_case(facts) else "rbi2026.resolution_time"
 
 
 def ombudsman_deadline(facts: CaseFacts) -> Deadline | None:
     """When the victim may complain to the RBI Ombudsman, and by when.
 
     The victim must complain to the bank first. They may then go to the Ombudsman once the bank's
-    time is up (30 days, or the RBI timeline if longer: 45 or 60 days here), or as soon as the
-    bank replies with less than a full refund. The Ombudsman must get the complaint within 90 days
-    of the later of two dates: the end of the bank's time, or the bank's last reply.
+    time is up (30 days, or the RBI timeline if longer: 45 or 60 days, or 90 under the older
+    rules), or as soon as the bank replies with less than a full refund. The Ombudsman must get
+    the complaint within 90 days of the later of two dates: the end of the bank's time, or the
+    bank's last reply.
 
     Same counting rule as for the other victim deadlines: the window opens on the later reading
     (so we never send a complaint too early) and `due` uses the earlier reading of when it closes.
@@ -271,23 +304,14 @@ def ombudsman_deadline(facts: CaseFacts) -> Deadline | None:
             "rbios2026.approach_bank_first",
             "rbios2026.when_to_file",
             "rbios2026.filing_window",
-            "rbi2026.resolution_time",
+            _resolution_rule(facts),
         ),
     )
 
 
-_BANK_RULES = {
-    DeadlineKind.BANK_RESOLUTION: ("rbi2026.resolution_time",),
-    DeadlineKind.SHADOW_REVERSAL: ("rbi2026.reversal",),
-    DeadlineKind.COMPENSATION_PAYMENT: ("rbi2026.compensation",),
-}
-
-
-def _bank_owned(kind: DeadlineKind, start: date, days: int) -> Deadline:
+def _bank_owned(kind: DeadlineKind, start: date, days: int, rule_ids: tuple[str, ...]) -> Deadline:
     due = bank_deadline(start, days)
-    return Deadline(
-        kind=kind, owner="bank", due=due, latest_possible=due, rule_ids=_BANK_RULES[kind]
-    )
+    return Deadline(kind=kind, owner="bank", due=due, latest_possible=due, rule_ids=rule_ids)
 
 
 def compensation_estimate(facts: CaseFacts) -> Decimal:

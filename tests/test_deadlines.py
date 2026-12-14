@@ -11,6 +11,7 @@ from fraud_recovery.deadlines import (
     bank_deadline,
     compensation_eligibility,
     compensation_estimate,
+    compensation_may_apply,
     compute_deadlines,
     format_day,
     ombudsman_deadline,
@@ -102,9 +103,49 @@ def test_deadlines_come_earliest_first():
     assert dues == sorted(dues)
 
 
-def test_old_regime_transactions_are_refused():
+# ------------------------------------------------------------ the older rules (before 1 Jan 2027)
+
+OLDER_FRAUD = date(2026, 12, 20)
+OLDER_REPORTED = date(2026, 12, 21)  # the bank's 90 days end on 20 Mar (strict) or 21 Mar 2027
+
+
+def test_older_cases_have_no_computed_reporting_windows():
+    # They count working days at the home branch, which we can't know: explained, not computed.
+    assert compute_deadlines(facts(transaction_date=OLDER_FRAUD)) == []
+
+
+def test_older_cases_give_the_bank_90_days_and_skip_2026_only_deadlines():
+    case = facts(
+        transaction_date=OLDER_FRAUD,
+        reported_to_bank_on=OLDER_REPORTED,
+        credit_card=True,
+        cross_border=True,  # no 60-day rule before 2027
+        compensation_applied_on=OLDER_REPORTED,
+    )
+    deadlines = by_kind(case)
+    assert set(deadlines) == {DeadlineKind.BANK_RESOLUTION, DeadlineKind.OMBUDSMAN_COMPLAINT}
+    bank = deadlines[DeadlineKind.BANK_RESOLUTION]
+    assert (bank.due, bank.rule_ids) == (date(2027, 3, 21), ("rbi2017.resolution_time",))
+
+
+def test_older_cases_wait_90_days_for_the_ombudsman():
+    window = ombudsman_deadline(
+        facts(transaction_date=OLDER_FRAUD, reported_to_bank_on=OLDER_REPORTED)
+    )
+    assert window is not None
+    assert (window.opens_on, window.due, window.latest_possible) == (
+        date(2027, 3, 22),
+        date(2027, 6, 17),  # 20 Mar + 90 days, counted strictly
+        date(2027, 6, 19),  # 21 Mar + 90 days
+    )
+    assert "rbi2017.resolution_time" in window.rule_ids
+
+
+def test_compensation_never_applies_to_older_cases():
+    case = facts(transaction_date=OLDER_FRAUD)
+    assert not compensation_may_apply(case)
     with pytest.raises(ValueError, match="1 Jan 2027"):
-        compute_deadlines(facts(transaction_date=date(2026, 12, 31)))
+        compensation_eligibility(case, today=OLDER_FRAUD)
 
 
 def test_every_cited_rule_exists_in_the_rule_book():
@@ -113,6 +154,8 @@ def test_every_cited_rule_exists_in_the_rule_book():
     case = case.model_copy(update={"compensation_applied_on": date(2027, 3, 20)})
     cited = {rule for d in compute_deadlines(case) for rule in d.rule_ids}
     cited |= set(compensation_eligibility(case, today=FRAUD_DAY).rule_ids)
+    older = facts(transaction_date=date(2026, 12, 20), reported_to_bank_on=date(2026, 12, 21))
+    cited |= {rule for d in compute_deadlines(older) for rule in d.rule_ids}
     for rule_id in cited:
         book.card(rule_id)  # raises if missing
 
