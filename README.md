@@ -3,7 +3,7 @@
 An AI case agent for victims of digital banking fraud in India (UPI, cards, net banking). It tells them what to do, in what
 order and by when, prepares every complaint, and stays with the case until it closes.
 
-> **Status: early development (milestone M0 of 6).** Not ready for real cases yet. When it is, it will be
+> **Status: early development (milestone M1 of 6).** Not ready for real cases yet. When it is, it will be
 > assistance, not legal advice.
 
 ## Why
@@ -14,6 +14,20 @@ order and by when, prepares every complaint, and stays with the case until it cl
   **1930 / cybercrime.gov.in and their bank** within 5 calendar days.
   ([RBI press release](https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=63011))
 - Victims must juggle the 1930 helpline, cybercrime.gov.in, their bank and later the RBI Ombudsman, under stress, for weeks.
+
+## What works so far
+
+The deterministic core that the agent will stand on. No LLM is involved yet.
+
+- **Rule cards** ([`rule_cards.toml`](src/fraud_recovery/data/rule_cards.toml)): RBI's 2026 fraud-liability rules and
+  the RBI Ombudsman Scheme, 2026, in plain English, each tied to its source paragraph.
+- **Deadline engine** ([`deadlines.py`](src/fraud_recovery/deadlines.py)): every legal deadline in a case, the
+  compensation check, and the window for escalating to the RBI Ombudsman. Victim deadlines use the stricter way of
+  counting days, so the victim is never told they are on time when they might not be.
+- **Official contacts** ([`contacts.toml`](src/fraud_recovery/data/contacts.toml)): the only numbers, websites and
+  addresses the product may show, with a check that rejects look-alikes.
+- **Action planner** ([`planner.py`](src/fraud_recovery/planner.py)): turns the facts of a case into the victim's
+  ordered checklist (what to do now, what the bank owes and by when, what comes next) with rule citations.
 
 ## How it works (planned)
 
@@ -33,12 +47,12 @@ order and by when, prepares every complaint, and stays with the case until it cl
 | Milestone | Scope |
 |---|---|
 | M0 | Repo setup |
-| M1 | Rules and deadline engine |
-| M2 | Agent v0 |
-| M3 | Evidence and documents |
+| M1 | Rules, deadline engine, official contacts and action planner |
+| M2 | Agent v0, with its tools also served over MCP |
+| M3 | Evidence, documents, and search over banks' own customer-protection policies |
 | M4 | Long-running cases |
 | M5 | Web app and deployment |
-| M6 | Full evaluation and write-up |
+| M6 | Full evaluation, failure analysis and write-up |
 
 ## Development
 
