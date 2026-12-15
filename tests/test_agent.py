@@ -216,7 +216,7 @@ def test_the_model_sees_its_draft_in_the_case_file_on_the_next_call():
     body = "I was defrauded of Rs 40,000 on 3 Jan 2027. Please reverse the debit."
     llm = FakeLLM(
         [
-            asks(call("c1", "propose_action", kind="bank_complaint", subject="Refund", body=body)),
+            asks(call("c1", "propose_action", kind="reply_to_bank", subject="Refund", body=body)),
             says("I drafted your complaint; read it and approve it if it's right."),
         ]
     )
@@ -225,5 +225,30 @@ def test_the_model_sees_its_draft_in_the_case_file_on_the_next_call():
     [draft] = case.outbox
     assert "Outbox" not in llm.requests[0].system
     assert (
+        f"- {draft.id} [WAITING for the victim to approve] reply_to_bank" in llm.requests[1].system
+    )
+
+
+def test_a_letter_request_gets_the_urgent_steps_and_the_letter_in_the_first_turn():
+    # The user's live test: "i got scammed by someone and lost 48765 rupees, write a complaint
+    # letter to bank". The model asked only for the date. Now the case file has urgent steps
+    # from the start, and the letter can be written at once, with a blank for the date.
+    llm = FakeLLM(
+        [
+            asks(
+                call("c1", "record_facts", gross_loss_inr=48765), call("c2", "draft_bank_complaint")
+            ),
+            says("First, call your bank's 24x7 number and 1930. Your letter is ready to approve."),
+        ]
+    )
+    case = Case(today=TODAY)
+    result = turn(llm, case, "i got scammed by someone and lost 48765 rupees, write a letter")
+    assert "[DO NOW] Report the fraud to your bank" in llm.requests[0].system
+    assert "Contact: National Cyber Crime Helpline: 1930" in llm.requests[0].system
+    [draft] = case.outbox
+    assert "Amount lost: ₹48,765" in draft.body
+    assert "[date of the fraudulent transaction]" in draft.body
+    assert (
         f"- {draft.id} [WAITING for the victim to approve] bank_complaint" in llm.requests[1].system
     )
+    assert [r.is_error for r in result.tool_calls] == [False, False]

@@ -7,6 +7,7 @@ from decimal import Decimal
 from fraud_recovery.case import Case
 from fraud_recovery.case_file import render_case_file
 from fraud_recovery.contacts import load_contact_book
+from fraud_recovery.letters import bank_complaint
 from fraud_recovery.outbox import DraftKind, OutboxStatus, Proposal
 from fraud_recovery.rules import load_rule_book
 
@@ -146,3 +147,16 @@ def test_before_there_is_a_plan_the_urgent_steps_are_still_there():
     assert "2. [DO NOW] Report the fraud on 1930 or cybercrime.gov.in" in text
     assert "Contact: National Cyber Crime Helpline: 1930" in text
     assert "Sources" not in text  # which rules apply isn't known yet
+
+
+def test_a_pending_bank_letter_is_flagged_when_the_facts_change():
+    case = Case(today=TODAY, known={"gross_loss_inr": Decimal(40_000)})
+    subject, body = bank_complaint(case.known)
+    case.outbox.append(Proposal(id="aaaaaa", kind=DraftKind.BANK_COMPLAINT, to_contact_id=None,
+                                subject=subject, body=body))  # fmt: skip
+    assert "OUT OF DATE" not in render_case_file(case)
+    case.record({"transaction_date": "2027-01-03"})
+    assert "aaaaaa [WAITING for the victim to approve] bank_complaint" in render_case_file(case)
+    assert "(OUT OF DATE: the facts changed; draft it again with draft_bank_complaint)" in (
+        render_case_file(case)
+    )

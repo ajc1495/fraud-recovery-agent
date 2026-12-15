@@ -14,8 +14,10 @@ along `TRANSITIONS` (a small state machine), and the store refuses anything else
 
 import hashlib
 import json
+import re
 import secrets
 from enum import StrEnum
+from typing import Literal
 from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -82,13 +84,27 @@ class Proposal(BaseModel):
         return load_contact_book().contact(self.to_contact_id).value
 
 
-# The propose_action tool's input. Its docstring and descriptions are written for the model.
-class ProposeArgs(BaseModel):
-    """A message the victim must send. They read it, approve it, and send it themselves."""
+class Draft(BaseModel):
+    """The content of a new proposal: what it is, who it goes to, and the exact text."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: DraftKind = Field(description="What the message is")
+    kind: DraftKind
+    to_contact_id: str | None = None
+    subject: str = Field(min_length=3, max_length=200)
+    body: str = Field(min_length=20, max_length=5000)
+
+
+# The propose_action tool's input. Its docstring and descriptions are written for the model.
+# The bank complaint isn't one of its kinds: code writes that letter (see letters.py).
+class ProposeArgs(Draft):
+    """A message the victim must send. They read it, approve it, and send it themselves."""
+
+    kind: Literal[
+        DraftKind.COMPENSATION_APPLICATION,
+        DraftKind.OMBUDSMAN_COMPLAINT,
+        DraftKind.REPLY_TO_BANK,
+    ] = Field(description="What the message is")
     to_contact_id: str | None = Field(
         default=None,
         description=(
@@ -111,7 +127,7 @@ class ProposeArgs(BaseModel):
     )
 
 
-def propose(outbox: list[Proposal], args: ProposeArgs) -> tuple[Proposal, list[str]]:
+def propose(outbox: list[Proposal], args: Draft) -> tuple[Proposal, list[str]]:
     """Add a new draft to the outbox. Older pending drafts of the same kind are superseded.
 
     Returns the new proposal and the ids it superseded. Raises OutboxError for a recipient that
@@ -139,6 +155,14 @@ def propose(outbox: list[Proposal], args: ProposeArgs) -> tuple[Proposal, list[s
     proposal = Proposal(id=new_id, **args.model_dump())
     outbox.append(proposal)
     return proposal, superseded
+
+
+_BLANK = re.compile(r"\[[^\[\]\n]{1,60}\]")
+
+
+def blanks(text: str) -> list[str]:
+    """The [blanks] a draft leaves for the victim, such as their name. We don't collect those."""
+    return list(dict.fromkeys(_BLANK.findall(text)))
 
 
 def mailto_link(proposal: Proposal) -> str:

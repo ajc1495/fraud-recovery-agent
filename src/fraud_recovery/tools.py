@@ -7,8 +7,9 @@ Schema is what the LLM sees, so the field descriptions are instructions too.
 that doesn't fit) comes back as a readable error result, because the model can usually fix its
 own mistake if it's told what the mistake was. A crash would end the conversation instead.
 
-These first tools only read or record case facts and call the deterministic M1 code. There is
-deliberately no tool that sends anything: outward-facing steps will go through an approval gate.
+These tools read or record case facts, call the deterministic M1 code, and draft letters into
+the outbox. There is deliberately no tool that approves or sends anything: the victim approves
+each draft in the app (see outbox.py).
 """
 
 import json
@@ -25,8 +26,17 @@ from fraud_recovery.case import Case, FactsRejected, FactsUpdate
 from fraud_recovery.case_file import rules_label
 from fraud_recovery.contacts import Contact, load_contact_book
 from fraud_recovery.deadlines import CaseFacts, compensation_eligibility, is_older_rules_case
+from fraud_recovery.letters import bank_complaint
 from fraud_recovery.llm import ToolCall, ToolResult, ToolSpec
-from fraud_recovery.outbox import OutboxError, ProposeArgs, propose
+from fraud_recovery.outbox import (
+    Draft,
+    DraftKind,
+    OutboxError,
+    OutboxStatus,
+    ProposeArgs,
+    blanks,
+    propose,
+)
 from fraud_recovery.planner import format_inr, plan_actions
 from fraud_recovery.rules import load_rule_book
 
@@ -195,6 +205,34 @@ def propose_action(case: Case, args: ProposeArgs) -> dict[str, object]:
     out["next"] = (
         "The app shows the victim this draft to approve. Tell them in a sentence or two what it "
         "says and that they can ask for changes. You can't send it or approve it for them."
+    )
+    return out
+
+
+def draft_bank_complaint(case: Case, args: NoArgs) -> dict[str, object]:
+    subject, body = bank_complaint(case.known)
+    out: dict[str, object] = {}
+    for draft in case.outbox:
+        pending = draft.kind is DraftKind.BANK_COMPLAINT and draft.status is OutboxStatus.PROPOSED
+        if pending and (draft.subject, draft.body) == (subject, body):
+            out = {"id": draft.id, "status": draft.status, "unchanged": True}
+            break
+    else:
+        proposal, superseded = propose(
+            case.outbox, Draft(kind=DraftKind.BANK_COMPLAINT, subject=subject, body=body)
+        )
+        out = {"id": proposal.id, "status": proposal.status}
+        if superseded:
+            out["replaces"] = superseded
+    out["blanks"] = blanks(f"{subject}\n{body}")
+    out["next"] = (
+        "The app shows the victim this letter to approve. It was written from the case file, so "
+        "it says only what was saved. Tell them in a sentence what it asks the bank for, and that "
+        "they fill in the blanks in their email app (the app doesn't collect their name or "
+        "account number). It has no address: they send it to the complaint email or form on "
+        "their bank's official website or app. It is the written record: reporting on the bank's "
+        "24x7 helpline or app is still the fastest. If a fact is missing or wrong, save it with "
+        "record_facts and call draft_bank_complaint again."
     )
     return out
 
@@ -405,11 +443,22 @@ def default_tools() -> list[Tool]:
             get_official_contacts,
         ),
         Tool(
+            "draft_bank_complaint",
+            "Write the complaint letter to the victim's bank. The app writes it from the case "
+            "file: the facts saved so far, the rules that apply, and [blanks] for anything not "
+            "known, so it never says anything the victim didn't. Use it as soon as the victim "
+            "wants a written complaint, even before every fact is known, and again after saving "
+            "new facts (the new letter replaces the old). The victim approves and sends it.",
+            NoArgs,
+            draft_bank_complaint,
+        ),
+        Tool(
             "propose_action",
-            "Draft a message the victim must send (a written complaint, the compensation "
-            "application, the Ombudsman complaint). It only saves a draft: you can't send or "
-            "approve anything. The victim reads it, approves this exact text, and sends it from "
-            "their own email. A new draft of the same kind replaces a pending one.",
+            "Draft another message the victim must send: the compensation application, the "
+            "Ombudsman complaint or a reply to the bank (for the complaint to the bank, use "
+            "draft_bank_complaint). It only saves a draft: you can't send or approve anything. The "
+            "victim reads it, approves this exact text, and sends it from their own email. A new "
+            "draft of the same kind replaces a pending one.",
             ProposeArgs,
             propose_action,
         ),

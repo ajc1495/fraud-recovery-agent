@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from fraud_recovery.outbox import (
     TRANSITIONS,
+    Draft,
     DraftKind,
     OutboxError,
     OutboxStatus,
@@ -21,7 +22,7 @@ BODY = "I was defrauded of Rs 40,000 on 3 Jan 2027 and reported it the same day.
 
 
 def args(kind=DraftKind.BANK_COMPLAINT, to=None, subject="Unauthorised UPI debit", body=BODY):
-    return ProposeArgs(kind=kind, to_contact_id=to, subject=subject, body=body)
+    return Draft(kind=kind, to_contact_id=to, subject=subject, body=body)
 
 
 def test_a_draft_is_proposed_with_a_new_id():
@@ -103,13 +104,15 @@ def test_statuses_move_only_along_the_state_machine():
 
 def test_the_model_facing_arguments_are_checked():
     with pytest.raises(ValidationError):
-        ProposeArgs(kind="bank_complaint", subject="Hi", body=BODY)  # subject too short
+        ProposeArgs(kind="reply_to_bank", subject="Hi", body=BODY)  # subject too short
     with pytest.raises(ValidationError):
-        ProposeArgs(kind="bank_complaint", subject="Refund", body="Too short.")
+        ProposeArgs(kind="reply_to_bank", subject="Refund", body="Too short.")
     with pytest.raises(ValidationError):
         ProposeArgs(kind="send_money", subject="Refund", body=BODY)
     with pytest.raises(ValidationError):  # no fields beyond the schema, such as a status
-        ProposeArgs(kind="bank_complaint", subject="Refund", body=BODY, status="approved")
+        ProposeArgs(kind="reply_to_bank", subject="Refund", body=BODY, status="approved")
+    with pytest.raises(ValidationError):  # code writes the bank complaint: draft_bank_complaint
+        ProposeArgs(kind="bank_complaint", subject="Refund", body=BODY)
 
 
 def test_the_mailto_link_carries_the_exact_text():

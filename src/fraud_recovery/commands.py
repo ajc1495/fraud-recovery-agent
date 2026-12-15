@@ -5,7 +5,6 @@ full draft, types "yes", and the store records the approval of that exact text (
 model only learns the outcome from the case file on its next call.
 """
 
-import re
 import webbrowser
 from collections.abc import Callable
 
@@ -15,6 +14,7 @@ from fraud_recovery.outbox import (
     OutboxError,
     OutboxStatus,
     Proposal,
+    blanks,
     check_transition,
     mailto_link,
 )
@@ -52,13 +52,6 @@ APPROVE_QUESTION = (
     "You send this under your name, so check that every sentence is true.\n"
     "Approve exactly this text? Type yes to approve: "
 )
-
-_BLANK = re.compile(r"\[[^\[\]\n]{1,60}\]")
-
-
-def blanks(text: str) -> list[str]:
-    """The [blanks] a draft leaves for the victim, such as their name. We don't collect those."""
-    return list(dict.fromkeys(_BLANK.findall(text)))
 
 
 class OutboxCommands:
