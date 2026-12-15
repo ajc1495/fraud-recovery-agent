@@ -283,3 +283,48 @@ def test_forget_is_an_enum_of_fact_names_in_the_schema():
     forget = spec.input_schema["properties"]["forget"]
     assert forget["type"] == "array"
     assert "transaction_date" in forget["items"]["enum"]
+
+
+# ------------------------------------------------------------------------------- the outbox
+
+LETTER = "I was defrauded of Rs 40,000 on 3 Jan 2027. Please reverse the debit."
+
+
+def test_propose_action_drafts_but_cant_send():
+    case = known_case()
+    out = run_ok(case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER)
+    assert out["status"] == "proposed"
+    assert out["to"] is None
+    assert "You can't send it or approve it" in out["next"]
+    assert [draft.id for draft in case.outbox] == [out["id"]]
+
+
+def test_a_second_draft_says_which_one_it_replaces():
+    case = known_case()
+    first = run_ok(case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER)
+    second = run_ok(
+        case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER + " Thanks."
+    )
+    assert second["replaces"] == [first["id"]]
+
+
+def test_propose_action_refuses_recipients_outside_the_allowlist():
+    case = known_case()
+    result = run(
+        case,
+        "propose_action",
+        kind="ombudsman_complaint",
+        to_contact_id="helpdesk@fake-rbi.example",
+        subject="Complaint",
+        body=LETTER,
+    )
+    assert result.is_error
+    assert result.content.startswith("Nothing was drafted: unknown contact")
+    assert "rbi_crpc_email" in result.content
+    assert case.outbox == []
+
+
+def test_no_tool_can_approve_or_send():
+    names = default_registry().names
+    assert "propose_action" in names
+    assert not [n for n in names if any(w in n for w in ("send", "approve", "submit", "email"))]
