@@ -9,9 +9,11 @@ The checklist always shows the whole case: what to do now, what the bank owes an
 becomes possible later, and what is already done.
 """
 
+from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -83,6 +85,39 @@ def plan_actions(facts: CaseFacts, today: date) -> list[Action]:
         _ombudsman(facts, deadlines.get(DeadlineKind.OMBUDSMAN_COMPLAINT), today),
     ]
     return sorted((a for a in candidates if a is not None), key=_sort_key)
+
+
+def urgent_actions(known: Mapping[str, Any]) -> list[Action]:
+    """What is urgent whatever the dates, for a case without a plan yet (no date or amount).
+
+    Seen live: a victim wrote "I got scammed, write a letter to my bank" with no date. With no
+    plan, the model had nothing to say but a question. Reporting to the bank and to 1930 doesn't
+    depend on any date, so it is never held back for one.
+    """
+    actions = []
+    if known.get("reported_to_bank_on") is None:
+        actions.append(
+            Action(
+                kind=ActionKind.REPORT_TO_BANK,
+                status=ActionStatus.TODO,
+                title="Report the fraud to your bank and block your card, UPI and net banking",
+                detail=(
+                    f"{_HOW_TO_REACH_BANK} Report now: how much you get back can depend on how "
+                    "quickly you report."
+                ),
+            )
+        )
+    if known.get("reported_to_ncrp_on") is None:
+        actions.append(
+            Action(
+                kind=ActionKind.REPORT_TO_NCRP,
+                status=ActionStatus.TODO,
+                title="Report the fraud on 1930 or cybercrime.gov.in",
+                detail=_NCRP_DETAIL,
+                contact_ids=("ncrp_helpline", "ncrp_portal"),
+            )
+        )
+    return actions
 
 
 _STATUS_ORDER = {status: i for i, status in enumerate(ActionStatus)}
@@ -200,6 +235,12 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
     )
 
 
+_NCRP_DETAIL = (
+    "Call the National Cyber Crime Helpline on 1930, or file a complaint at cybercrime.gov.in. "
+    "Report at the earliest: delay increases the risk of loss."
+)
+
+
 def _report_to_ncrp(facts: CaseFacts, deadline: Deadline | None, today: date) -> Action:
     kind = ActionKind.REPORT_TO_NCRP
     rules: tuple[str, ...] = ("rbi2026.reporting_channels", "rbi2026.bank_first_response")
@@ -216,10 +257,7 @@ def _report_to_ncrp(facts: CaseFacts, deadline: Deadline | None, today: date) ->
             contact_ids=contacts,
         )
     title = "Report the fraud on 1930 or cybercrime.gov.in"
-    detail = (
-        "Call the National Cyber Crime Helpline on 1930, or file a complaint at cybercrime.gov.in. "
-        "Report at the earliest: delay increases the risk of loss."
-    )
+    detail = _NCRP_DETAIL
     if deadline is not None and today <= deadline.latest_possible:
         return Action(
             kind=kind,

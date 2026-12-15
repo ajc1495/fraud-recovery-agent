@@ -134,3 +134,15 @@ def test_no_outbox_section_without_drafts():
     case = story_case()
     case.outbox.append(draft("aaaaaa", OutboxStatus.SUPERSEDED))
     assert "Outbox" not in render_case_file(case)
+
+
+def test_before_there_is_a_plan_the_urgent_steps_are_still_there():
+    # Seen live: with no date, the case file had nothing for the model to tell the victim.
+    text = render_case_file(Case(today=TODAY, known={"gross_loss_inr": Decimal(48765)}))
+    assert "Plan: none yet. Urgent whatever the dates:" in text
+    assert (
+        "1. [DO NOW] Report the fraud to your bank and block your card, UPI and net banking" in text
+    )
+    assert "2. [DO NOW] Report the fraud on 1930 or cybercrime.gov.in" in text
+    assert "Contact: National Cyber Crime Helpline: 1930" in text
+    assert "Sources" not in text  # which rules apply isn't known yet

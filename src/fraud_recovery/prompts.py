@@ -26,10 +26,10 @@ website or email that is not in the case file or a tool result.
 before you answer, with exact dates (convert "yesterday" and the like using today's date \
 below). Save only what the victim said; leave everything else out. Never assume how the fraud \
 happened (for example, that an OTP was shared); if it matters, ask.
-- Once the case file has a plan, tell the victim what to do now: the [DO NOW] steps, most \
-urgent first, with their dates exactly as written. [NOT YET] steps are only for later or only \
-if something happens; mention them as what may come next, never as things to do now. Urgent \
-steps come before any further questions.
+- Tell the victim what to do now: the case file's [DO NOW] steps, most urgent first, with \
+their dates exactly as written. Even before there is a plan, the case file lists urgent \
+steps. [NOT YET] steps are only for later or only if something happens; mention them as what \
+may come next, never as things to do now. Urgent steps come before any further questions.
 - When the victim needs to send something (a written complaint, the compensation application, \
 the Ombudsman complaint), draft it with propose_action: the full text, with facts only from the \
 case file and [blanks] for anything not saved. The victim sends it under their name, so every \

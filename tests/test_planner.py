@@ -12,6 +12,7 @@ from fraud_recovery.planner import (
     ActionStatus,
     format_inr,
     plan_actions,
+    urgent_actions,
 )
 from fraud_recovery.rules import load_rule_book
 
@@ -361,3 +362,28 @@ def test_steps_cannot_be_in_the_future():
 )
 def test_rupees_use_indian_digit_grouping(amount, text):
     assert format_inr(amount) == text
+
+
+# ------------------------------------------------------------------ before there is a plan
+
+
+def test_reporting_is_urgent_even_before_the_date_is_known():
+    # Seen live: "I got scammed, write a letter to my bank" got only a question back.
+    bank, ncrp = urgent_actions({"gross_loss_inr": Decimal(48765)})
+    assert (bank.kind, bank.status) == (ActionKind.REPORT_TO_BANK, ActionStatus.TODO)
+    assert (ncrp.kind, ncrp.status) == (ActionKind.REPORT_TO_NCRP, ActionStatus.TODO)
+    assert "Never use a number from a web search" in bank.detail
+    assert ncrp.contact_ids == ("ncrp_helpline", "ncrp_portal")
+    for action in (bank, ncrp):
+        assert (action.due, action.available_from, action.rule_ids) == (None, None, ())
+
+
+def test_urgent_steps_already_done_are_left_out():
+    [ncrp] = urgent_actions({"reported_to_bank_on": date(2026, 12, 15)})
+    assert ncrp.kind is ActionKind.REPORT_TO_NCRP
+    assert (
+        urgent_actions(
+            {"reported_to_bank_on": date(2026, 12, 15), "reported_to_ncrp_on": date(2026, 12, 15)}
+        )
+        == []
+    )
