@@ -33,10 +33,9 @@ from fraud_recovery.agent import TurnResult
 from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.llm import Message
 from fraud_recovery.llm_log import LLMCall
+from fraud_recovery.outbox import OutboxError, OutboxStatus, Proposal, check_transition
 
-SCHEMA_VERSION = 1
-
-_SCHEMA = """
+_V1 = """
 CREATE TABLE cases (
     id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,
@@ -80,6 +79,28 @@ CREATE TABLE llm_calls (
 );
 CREATE INDEX llm_calls_by_case ON llm_calls (case_id, id);
 """
+
+# Version 2 adds the outbox: drafts the victim approves and sends themselves.
+_V2 = """
+CREATE TABLE actions (
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    to_contact_id TEXT,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    decided_at TEXT,
+    sent_at TEXT,
+    PRIMARY KEY (case_id, id)
+);
+"""
+
+# Each entry upgrades the database by one version. Never edit one that has shipped: add a new one.
+MIGRATIONS = (_V1, _V2)
+SCHEMA_VERSION = len(MIGRATIONS)
 
 _MESSAGES: TypeAdapter[Message] = TypeAdapter(Message)
 
@@ -131,12 +152,15 @@ class CaseStore:
             raise RuntimeError(
                 f"{self.path} has schema version {version}; this code knows up to {SCHEMA_VERSION}"
             )
-        if version == 0:
-            # One statement at a time inside our own transaction (executescript would commit).
-            with self._transaction():
-                for statement in filter(str.strip, _SCHEMA.split(";")):
+        if version == SCHEMA_VERSION:
+            return
+        # All pending upgrades in one transaction: a failure leaves the old version intact.
+        # One statement at a time, because executescript would commit on its own.
+        with self._transaction():
+            for script in MIGRATIONS[version:]:
+                for statement in filter(str.strip, script.split(";")):
                     self._db.execute(statement)
-                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @contextmanager
     def _transaction(self) -> Iterator[None]:
@@ -186,7 +210,15 @@ class CaseStore:
             "SELECT body_json FROM messages WHERE case_id = ? ORDER BY seq", (case_id,)
         ).fetchall()
         history = [_MESSAGES.validate_json(row["body_json"]) for row in messages]
-        return Case(today=today, known=known), history
+        return Case(today=today, known=known, outbox=self.outbox(case_id)), history
+
+    def outbox(self, case_id: str) -> list[Proposal]:
+        rows = self._db.execute(
+            "SELECT id, kind, status, to_contact_id, subject, body FROM actions"
+            " WHERE case_id = ? ORDER BY created_at, rowid",
+            (case_id,),
+        ).fetchall()
+        return [Proposal(**dict(row)) for row in rows]
 
     def save_turn(self, case_id: str, case: Case, result: TurnResult) -> None:
         """Save what a turn changed, all at once: facts, new messages and the timeline."""
@@ -229,10 +261,16 @@ class CaseStore:
                     (case_id, seq, message.role, message.model_dump_json(), now),
                 )
 
+            added, superseded = self._save_outbox(case_id, case.outbox, now)
+
             if saved:
                 self._event(case_id, "facts_saved", {"names": saved})
             if forgotten:
                 self._event(case_id, "facts_forgotten", {"names": forgotten})
+            for proposal in added:
+                self._event(case_id, "action_proposed", {"id": proposal.id, "kind": proposal.kind})
+            if superseded:
+                self._event(case_id, "action_superseded", {"ids": superseded})
             self._event(
                 case_id,
                 "turn",
@@ -247,6 +285,101 @@ class CaseStore:
                 },
             )
             self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
+
+    def _save_outbox(
+        self, case_id: str, outbox: list[Proposal], now: str
+    ) -> tuple[list[Proposal], list[str]]:
+        """A turn can only add drafts and supersede pending ones. Never approve: see decide()."""
+        stored = {
+            row["id"]: OutboxStatus(row["status"])
+            for row in self._db.execute(
+                "SELECT id, status FROM actions WHERE case_id = ?", (case_id,)
+            )
+        }
+        added: list[Proposal] = []
+        superseded: list[str] = []
+        for proposal in outbox:
+            if proposal.id not in stored:
+                if proposal.status not in (OutboxStatus.PROPOSED, OutboxStatus.SUPERSEDED):
+                    raise OutboxError(f"a turn can't save draft {proposal.id} as {proposal.status}")
+                self._db.execute(
+                    """
+                    INSERT INTO actions (case_id, id, kind, status, to_contact_id, subject, body,
+                                         content_sha256, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        case_id,
+                        proposal.id,
+                        proposal.kind,
+                        proposal.status,
+                        proposal.to_contact_id,
+                        proposal.subject,
+                        proposal.body,
+                        proposal.content_hash,
+                        now,
+                    ),
+                )
+                added.append(proposal)
+                if proposal.status is OutboxStatus.SUPERSEDED:
+                    superseded.append(proposal.id)
+            elif (
+                proposal.status is OutboxStatus.SUPERSEDED
+                and stored[proposal.id] is OutboxStatus.PROPOSED
+            ):
+                self._db.execute(
+                    "UPDATE actions SET status = 'superseded', decided_at = ?"
+                    " WHERE case_id = ? AND id = ? AND status = 'proposed'",
+                    (now, case_id, proposal.id),
+                )
+                superseded.append(proposal.id)
+            # Any other difference means memory is out of date (say, the victim approved the
+            # draft since): the database wins.
+        return added, superseded
+
+    def decide(
+        self,
+        case_id: str,
+        action_id: str,
+        new: OutboxStatus,
+        approved_hash: str | None = None,
+    ) -> Proposal:
+        """The victim's decision on a draft, outside any turn: approve, reject, or "I sent it".
+
+        Approving needs the hash of the exact text the victim was shown, so an approval can
+        never apply to a different text.
+        """
+        self._require(case_id)
+        now = self._now()
+        with self._transaction():
+            row = self._db.execute(
+                "SELECT id, kind, status, to_contact_id, subject, body, content_sha256"
+                " FROM actions WHERE case_id = ? AND id = ?",
+                (case_id, action_id),
+            ).fetchone()
+            if row is None:
+                raise OutboxError(f"there is no draft {action_id!r} in this case")
+            fields = dict(row)
+            stored_hash = fields.pop("content_sha256")
+            proposal = Proposal(**fields)
+            if proposal.content_hash != stored_hash:
+                raise OutboxError(f"draft {action_id} was changed after it was saved")
+            check_transition(proposal.status, new)
+            if new is OutboxStatus.APPROVED and approved_hash != proposal.content_hash:
+                raise OutboxError("that isn't the text that is stored; show the draft again")
+            column = "sent_at" if new is OutboxStatus.SENT else "decided_at"
+            self._db.execute(
+                f"UPDATE actions SET status = ?, {column} = ?"  # noqa: S608 (column is fixed)
+                " WHERE case_id = ? AND id = ? AND status = ?",
+                (new, now, case_id, action_id, proposal.status),
+            )
+            self._event(
+                case_id,
+                f"action_{new}",
+                {"id": action_id, "kind": proposal.kind, "sha256": proposal.content_hash},
+            )
+            self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
+        return proposal.model_copy(update={"status": new})
 
     # ------------------------------------------------------------------ timeline and costs
 
