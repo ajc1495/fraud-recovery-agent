@@ -7,6 +7,7 @@ from decimal import Decimal
 from fraud_recovery.case import Case
 from fraud_recovery.case_file import render_case_file
 from fraud_recovery.contacts import load_contact_book
+from fraud_recovery.outbox import DraftKind, OutboxStatus, Proposal
 from fraud_recovery.rules import load_rule_book
 
 TODAY = date(2027, 1, 4)
@@ -97,3 +98,39 @@ def test_older_rules_cases_get_a_plan_too():
     text = render_case_file(case)
     assert "Rules that apply: older RBI rules" in text
     assert "Plan, most urgent first:" in text
+
+
+# ------------------------------------------------------------------------------- the outbox
+
+
+def draft(id: str, status: OutboxStatus, kind=DraftKind.BANK_COMPLAINT, to=None) -> Proposal:
+    body = "I was defrauded of Rs 40,000 on 3 Jan 2027."
+    return Proposal(id=id, kind=kind, to_contact_id=to, subject=f"Draft {id}", body=body,
+                    status=status)  # fmt: skip
+
+
+def test_the_outbox_shows_each_drafts_status_but_not_replaced_ones():
+    case = story_case()
+    case.outbox += [
+        draft("aaaaaa", OutboxStatus.SUPERSEDED),
+        draft("bbbbbb", OutboxStatus.APPROVED),
+        draft("cccccc", OutboxStatus.PROPOSED, DraftKind.OMBUDSMAN_COMPLAINT, "rbi_crpc_email"),
+    ]
+    text = render_case_file(case)
+    assert "Outbox (drafts the victim approves and sends; you can't send or approve):" in text
+    assert "aaaaaa" not in text
+    assert (
+        "- bbbbbb [APPROVED: the victim still has to send it] bank_complaint, "
+        "to recipient left for the victim: Draft bbbbbb"
+    ) in text
+    assert (
+        "- cccccc [WAITING for the victim to approve] ombudsman_complaint, "
+        "to crpc@rbi.org.in: Draft cccccc"
+    ) in text
+
+
+def test_no_outbox_section_without_drafts():
+    assert "Outbox" not in render_case_file(story_case())
+    case = story_case()
+    case.outbox.append(draft("aaaaaa", OutboxStatus.SUPERSEDED))
+    assert "Outbox" not in render_case_file(case)

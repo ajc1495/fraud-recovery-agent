@@ -26,6 +26,7 @@ from fraud_recovery.case_file import rules_label
 from fraud_recovery.contacts import Contact, load_contact_book
 from fraud_recovery.deadlines import CaseFacts, compensation_eligibility, is_older_rules_case
 from fraud_recovery.llm import ToolCall, ToolResult, ToolSpec
+from fraud_recovery.outbox import OutboxError, ProposeArgs, propose
 from fraud_recovery.planner import format_inr, plan_actions
 from fraud_recovery.rules import load_rule_book
 
@@ -177,6 +178,25 @@ def record_facts(case: Case, args: FactsUpdate) -> dict[str, object]:
     if args.forget:
         out["forgotten"] = sorted(args.forget)
     return out | {"still_needed": case.missing(), "rules": rules_label(case.regime)}
+
+
+def propose_action(case: Case, args: ProposeArgs) -> dict[str, object]:
+    try:
+        proposal, superseded = propose(case.outbox, args)
+    except OutboxError as exc:
+        raise ToolError(f"Nothing was drafted: {exc}.") from None
+    out: dict[str, object] = {
+        "id": proposal.id,
+        "status": proposal.status,
+        "to": proposal.to_address,
+    }
+    if superseded:
+        out["replaces"] = superseded
+    out["next"] = (
+        "The app shows the victim this draft to approve. Tell them in a sentence or two what it "
+        "says and that they can ask for changes. You can't send it or approve it for them."
+    )
+    return out
 
 
 def get_action_plan(case: Case, args: NoArgs) -> dict[str, object]:
@@ -383,6 +403,15 @@ def default_tools() -> list[Tool]:
             "victim a contact that this tool or the action plan did not return.",
             ContactArgs,
             get_official_contacts,
+        ),
+        Tool(
+            "propose_action",
+            "Draft a message the victim must send (a written complaint, the compensation "
+            "application, the Ombudsman complaint). It only saves a draft: you can't send or "
+            "approve anything. The victim reads it, approves this exact text, and sends it from "
+            "their own email. A new draft of the same kind replaces a pending one.",
+            ProposeArgs,
+            propose_action,
         ),
     ]
 

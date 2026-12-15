@@ -210,3 +210,20 @@ def test_an_empty_reply_or_a_refusal_never_reaches_the_victim_blank():
 
     result = turn(FakeLLM([says("  ")]), Case(today=TODAY), "hello")
     assert result.stopped == "reply" and "1930" in result.reply
+
+
+def test_the_model_sees_its_draft_in_the_case_file_on_the_next_call():
+    body = "I was defrauded of Rs 40,000 on 3 Jan 2027. Please reverse the debit."
+    llm = FakeLLM(
+        [
+            asks(call("c1", "propose_action", kind="bank_complaint", subject="Refund", body=body)),
+            says("I drafted your complaint; read it and approve it if it's right."),
+        ]
+    )
+    case = Case(today=TODAY)
+    turn(llm, case, "write my complaint")
+    [draft] = case.outbox
+    assert "Outbox" not in llm.requests[0].system
+    assert (
+        f"- {draft.id} [WAITING for the victim to approve] bank_complaint" in llm.requests[1].system
+    )

@@ -18,6 +18,7 @@ from enum import Enum
 from fraud_recovery.case import Case
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import CaseFacts, format_day
+from fraud_recovery.outbox import OutboxStatus, Proposal
 from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions
 from fraud_recovery.regime import Regime
 from fraud_recovery.rules import load_rule_book
@@ -59,6 +60,7 @@ def render_case_file(case: Case) -> str:
         lines.append("Still needed before there is a plan: " + ", ".join(missing) + ".")
     if label := rules_label(case.regime):
         lines.append(f"Rules that apply: {label}.")
+    lines += _outbox_lines(case.outbox)
 
     facts = case.facts
     if facts is None:
@@ -81,6 +83,27 @@ def render_case_file(case: Case) -> str:
     for number, rule_id in enumerate(sources, start=1):
         lines.append(f"[{number}] {rules.citation(rule_id)}: {rules.card(rule_id).title}")
     return "\n".join(lines)
+
+
+_DRAFT_STATUS = {
+    OutboxStatus.PROPOSED: "WAITING for the victim to approve",
+    OutboxStatus.APPROVED: "APPROVED: the victim still has to send it",
+    OutboxStatus.REJECTED: "REJECTED by the victim",
+    OutboxStatus.SENT: "SENT by the victim",
+}
+
+
+def _outbox_lines(outbox: list[Proposal]) -> list[str]:
+    shown = [p for p in outbox if p.status is not OutboxStatus.SUPERSEDED]
+    if not shown:
+        return []
+    lines = ["Outbox (drafts the victim approves and sends; you can't send or approve):"]
+    for draft in shown:
+        to = draft.to_address or "recipient left for the victim"
+        lines.append(
+            f"- {draft.id} [{_DRAFT_STATUS[draft.status]}] {draft.kind}, to {to}: {draft.subject}"
+        )
+    return lines
 
 
 def _action_lines(number: int, action: Action, sources: list[str]) -> list[str]:

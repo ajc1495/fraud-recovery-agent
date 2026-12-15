@@ -5,6 +5,10 @@
     python -m fraud_recovery chat --today 2027-01-04 --case 3f9c2a1b7d4e   (continue a case)
     python -m fraud_recovery cases                                         (list saved cases)
 
+In the chat, lines starting with "/" are commands for the app, not messages to the agent:
+/outbox, /show, /approve and the rest let the victim read and approve the drafts the agent
+writes (see commands.py). Type /help for the list.
+
 `--today` pretends it is another day, so the rules for frauds from 1 Jan 2027 can be tried
 before that date arrives. Cases are saved in a local SQLite database (`--db`, by default
 data/local/cases.db, which git ignores), so a chat can stop and continue later.
@@ -20,6 +24,7 @@ from datetime import date, datetime
 
 from fraud_recovery.agent import Agent, AgentConfig, TurnResult
 from fraud_recovery.case import Case
+from fraud_recovery.commands import OutboxCommands, new_draft_lines
 from fraud_recovery.config import PROVIDERS, ConfigError, make_llm
 from fraud_recovery.deadlines import format_day
 from fraud_recovery.llm import Message, Usage
@@ -36,7 +41,7 @@ BANNER = """\
 Fraud-recovery agent: development chat ({model})
 Today is taken as {today}. Use MADE-UP details only: this runs on a free model tier.
 {case_line}
-Type 'exit' to stop."""
+Type /help for the commands, 'exit' to stop."""
 
 
 def chat(
@@ -48,11 +53,13 @@ def chat(
     show_tools: bool = True,
     history: Sequence[Message] = (),
     on_turn: Callable[[TurnResult], None] | None = None,
+    on_command: Callable[[str], None] | None = None,
 ) -> list[Message]:
     """Talk until the user types an exit word or input ends. Returns the conversation.
 
     `history` continues an earlier conversation; `on_turn` is called after every turn (the
-    command-line chat saves the turn there).
+    command-line chat saves the turn there). Lines starting with "/" go to `on_command` and
+    never to the model.
 
     Reading input happens here, in plain blocking code, so Ctrl+C works as usual. Each turn runs
     on `runner`, which keeps one event loop for the whole chat: the HTTP client's open
@@ -70,6 +77,13 @@ def chat(
             break
         if not text:
             continue
+        if text.startswith("/"):
+            if on_command is None:
+                say("There are no commands here.")
+            else:
+                on_command(text)
+            continue
+        before = {draft.id for draft in case.outbox}
         result = runner.run(agent.run_turn(case, history, text))
         history = list(result.messages)
         if on_turn is not None:
@@ -80,6 +94,8 @@ def chat(
             for line in tool_lines(result):
                 say(line)
         say(f"\nAgent: {result.reply}")
+        for line in new_draft_lines(before, case):
+            say(line)
     say(
         f"\n{model_calls} model calls, {usage.input_tokens:,} tokens in, "
         f"{usage.output_tokens:,} tokens out."
@@ -152,6 +168,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 show_tools=not args.hide_tools,
                 history=history,
                 on_turn=lambda result: store.save_turn(case_id, case, result),
+                on_command=OutboxCommands(store, case_id, case),
             )
         except KeyboardInterrupt:
             print("\nStopped.")

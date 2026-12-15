@@ -49,6 +49,11 @@ runs on a scripted fake model.
   append-only timeline, and every model call with its tokens, cost and latency
   ([`llm_log.py`](src/fraud_recovery/llm_log.py)). Each turn is saved in one transaction, so a case can stop and continue
   days later.
+- **Outbox and approval** ([`outbox.py`](src/fraud_recovery/outbox.py)): the agent can draft a message the victim must
+  send (a complaint to the bank, the Ombudsman complaint) but has no tool that approves or sends anything. The victim
+  reads the exact text and approves it in the app ([`commands.py`](src/fraud_recovery/commands.py)); the approval is tied
+  to a hash of that text, and only then does the app open it in the victim's own email app. Recipients come only from the
+  verified contacts.
 - **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
 
 ## How it works (planned)
@@ -123,6 +128,15 @@ The case is saved as you go (in `data/local/cases.db`, which git ignores). Type 
 ```powershell
 python -m fraud_recovery cases                                  # list saved cases
 python -m fraud_recovery chat --today 2027-01-04 --case <id>    # continue one
+```
+
+When the agent drafts something for you to send, it tells you the draft's id. Lines that start with `/` go to the app,
+never to the model:
+
+```
+/outbox        list the drafts          /approve ID   read it in full, then approve it with "yes"
+/show ID       read a draft             /open ID      open an approved draft in your email app
+/reject ID     say no to a draft        /sent ID      note that you sent it         /help   the list
 ```
 
 Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about
