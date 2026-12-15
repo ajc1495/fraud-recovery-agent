@@ -44,7 +44,7 @@ from fraud_recovery.llm import (
     Usage,
     UserMessage,
 )
-from fraud_recovery.prompts import case_agent_prompt
+from fraud_recovery.prompts import system_prompt
 from fraud_recovery.tools import ToolRegistry
 
 
@@ -96,11 +96,7 @@ class Agent:
 
     async def run_turn(self, case: Case, history: Sequence[Message], user_text: str) -> TurnResult:
         messages: list[Message] = [*history, UserMessage(text=user_text)]
-        request_base = {
-            "system": case_agent_prompt(case.today),
-            "tools": self.tools.specs(),
-            "max_tokens": self.config.max_tokens,
-        }
+        tools = self.tools.specs()
         records: list[ToolCallRecord] = []
         usage = Usage()
 
@@ -118,7 +114,13 @@ class Agent:
             )
 
         for step in range(1, self.config.max_steps + 1):
-            request = LLMRequest(messages=tuple(messages), **request_base)
+            # Rebuilt for every call: the case file in it shows what the last tools changed.
+            request = LLMRequest(
+                system=system_prompt(case),
+                messages=tuple(messages),
+                tools=tools,
+                max_tokens=self.config.max_tokens,
+            )
             try:
                 response = await asyncio.wait_for(
                     self.llm.complete(request), timeout=self.config.llm_timeout_s

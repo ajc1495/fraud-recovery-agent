@@ -1,0 +1,122 @@
+"""The case file: what the model must always know, put in front of it by code on every call.
+
+In live tests the model didn't reliably *pull* what it needed: it skipped `get_action_plan`,
+worked out a deadline itself, and once answered with no tools at all. So code *pushes* the case
+into every model call instead: the facts saved so far, what is still missing, which rules apply,
+and the current plan. The agent loop rebuilds it before each call, so after `record_facts` the
+model sees the new plan straight away. Tools remain for saving facts and for extra detail.
+
+Everything here comes from deterministic code (the planner, the rule book, the contact
+allowlist); the model only reads it. Status words are instructions to the model, so each status
+is spelled out as what it means for the victim.
+"""
+
+from datetime import date
+from decimal import Decimal
+from enum import Enum
+
+from fraud_recovery.case import Case
+from fraud_recovery.contacts import load_contact_book
+from fraud_recovery.deadlines import CaseFacts, format_day
+from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions
+from fraud_recovery.regime import Regime
+from fraud_recovery.rules import load_rule_book
+
+HEADER = (
+    "CASE FILE. The system updates this after every tool call; it is the truth about this case. "
+    "Use its dates and steps exactly as written."
+)
+
+_STATUS = {
+    ActionStatus.TODO: "DO NOW",
+    ActionStatus.OVERDUE: "OVERDUE: the bank missed its deadline",
+    ActionStatus.WAITING: "WAITING for the bank",
+    ActionStatus.NOT_YET: "NOT YET: only later, or only if something happens",
+    ActionStatus.MISSED: "MISSED: the window has closed",
+    ActionStatus.DONE: "DONE",
+}
+
+
+def rules_label(regime: Regime | None) -> str | None:
+    match regime:
+        case Regime.RBI_2026:
+            return "RBI 2026 rules (frauds on or after 1 Jan 2027)"
+        case Regime.RBI_2017:
+            return "older RBI rules (2017 circular, frauds before 1 Jan 2027)"
+    return None
+
+
+def render_case_file(case: Case) -> str:
+    lines = [HEADER, ""]
+    if case.known:
+        lines.append("Facts saved:")
+        for name in CaseFacts.model_fields:  # a fixed order, whatever order they were saved in
+            if name in case.known:
+                lines.append(f"- {name}: {_show(case.known[name])}")
+    else:
+        lines.append("Facts saved: none yet.")
+    if missing := case.missing():
+        lines.append("Still needed before there is a plan: " + ", ".join(missing) + ".")
+    if label := rules_label(case.regime):
+        lines.append(f"Rules that apply: {label}.")
+
+    facts = case.facts
+    if facts is None:
+        lines.append("Plan: none yet.")
+        return "\n".join(lines)
+    try:
+        actions = plan_actions(facts, case.today)
+    except ValueError as exc:  # the facts are checked on saving, so this shouldn't happen
+        lines.append(f"Plan: unavailable ({exc}).")
+        return "\n".join(lines)
+    lines += ["", "Plan, most urgent first:"]
+    sources: list[str] = []  # rule ids, numbered in order of first use
+    for number, action in enumerate(actions, start=1):
+        lines += _action_lines(number, action, sources)
+    lines += [
+        "",
+        "Sources (cite these exactly; never cite a paragraph for something it doesn't say):",
+    ]
+    rules = load_rule_book()
+    for number, rule_id in enumerate(sources, start=1):
+        lines.append(f"[{number}] {rules.citation(rule_id)}: {rules.card(rule_id).title}")
+    return "\n".join(lines)
+
+
+def _action_lines(number: int, action: Action, sources: list[str]) -> list[str]:
+    head = f"{number}. [{_STATUS[action.status]}] {action.title}"
+    when = []
+    if action.available_from is not None:
+        when.append(f"from {format_day(action.available_from)}")
+    if action.due is not None:
+        when.append(f"due {format_day(action.due)}")
+    if when:
+        head += f" ({', '.join(when)})"
+    lines = [head, f"   {action.detail}"]
+    if action.status is ActionStatus.DONE:
+        return lines
+    book = load_contact_book()
+    for contact_id in action.contact_ids:
+        contact = book.contact(contact_id)
+        lines.append(f"   Contact: {contact.name}: {contact.value} ({contact.purpose})")
+    refs = []
+    for rule_id in action.rule_ids:
+        if rule_id not in sources:
+            sources.append(rule_id)
+        refs.append(f"[{sources.index(rule_id) + 1}]")
+    if refs:
+        lines.append(f"   Sources: {' '.join(dict.fromkeys(refs))}")
+    return lines
+
+
+def _show(value: object) -> str:
+    match value:
+        case bool():
+            return "yes" if value else "no"
+        case date():
+            return f"{value.isoformat()} ({format_day(value)})"
+        case Decimal():
+            return format_inr(value)
+        case Enum():
+            return str(value.value)
+    return str(value)

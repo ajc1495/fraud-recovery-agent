@@ -1,0 +1,316 @@
+"""The case store: SQLite tables that are the agent's memory between sessions.
+
+The database, not the chat history, is the memory. A victim comes back days or weeks later (the
+bank has 45 days to reply, the Ombudsman window runs for months), so each case keeps its facts,
+the conversation, an append-only timeline of what happened, and a log of every model call.
+
+Design choices:
+- Plain `sqlite3` from the standard library, no ORM, so every query is visible. SQLite in
+  development; the same tables move to Postgres for the deployed app.
+- One transaction per turn. The facts and the messages of a turn are saved together or not at
+  all, so the history can never say "saved" for a fact the database doesn't have.
+- Model calls are logged as they happen, outside that transaction: a turn that fails half-way
+  has still used tokens, and failures are what we most need to see.
+- Messages are stored as JSON in our provider-neutral format, so a case can continue on another
+  model. Facts are stored one row per fact, with where they came from (for now always the victim;
+  later also facts extracted from documents, which the victim must confirm).
+- The schema version lives in SQLite's `PRAGMA user_version`, so later versions can migrate.
+"""
+
+import json
+import sqlite3
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import TypeAdapter
+
+from fraud_recovery.agent import TurnResult
+from fraud_recovery.case import Case, FactsUpdate
+from fraud_recovery.llm import Message
+from fraud_recovery.llm_log import LLMCall
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE cases (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE facts (
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    name TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    source TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (case_id, name)
+);
+CREATE TABLE messages (
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    body_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (case_id, seq)
+);
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY,
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    at TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    data_json TEXT NOT NULL
+);
+CREATE INDEX events_by_case ON events (case_id, id);
+CREATE TABLE llm_calls (
+    id INTEGER PRIMARY KEY,
+    case_id TEXT REFERENCES cases(id),
+    at TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cost_usd REAL NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    stop_reason TEXT,
+    error TEXT
+);
+CREATE INDEX llm_calls_by_case ON llm_calls (case_id, id);
+"""
+
+_MESSAGES: TypeAdapter[Message] = TypeAdapter(Message)
+
+
+class CaseNotFound(KeyError):
+    """There is no case with that id."""
+
+
+@dataclass(frozen=True)
+class CaseSummary:
+    id: str
+    created_at: str
+    updated_at: str
+    facts: int
+    messages: int
+
+
+@dataclass(frozen=True)
+class Event:
+    at: str
+    kind: str
+    data: dict[str, Any]
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class CaseStore:
+    def __init__(self, path: str | Path, clock: Callable[[], datetime] = utc_now) -> None:
+        self.path = str(path)
+        self._clock = clock
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        # autocommit mode: transactions are opened explicitly in _transaction()
+        self._db = sqlite3.connect(self.path, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA foreign_keys = ON")
+        self._migrate()
+
+    def close(self) -> None:
+        self._db.close()
+
+    # ------------------------------------------------------------------ schema
+
+    def _migrate(self) -> None:
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"{self.path} has schema version {version}; this code knows up to {SCHEMA_VERSION}"
+            )
+        if version == 0:
+            # One statement at a time inside our own transaction (executescript would commit).
+            with self._transaction():
+                for statement in filter(str.strip, _SCHEMA.split(";")):
+                    self._db.execute(statement)
+                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+
+    def _now(self) -> str:
+        return self._clock().isoformat(timespec="seconds")
+
+    # ------------------------------------------------------------------ cases
+
+    def create_case(self) -> str:
+        case_id = uuid.uuid4().hex[:12]
+        now = self._now()
+        with self._transaction():
+            self._db.execute(
+                "INSERT INTO cases (id, created_at, updated_at) VALUES (?, ?, ?)",
+                (case_id, now, now),
+            )
+            self._event(case_id, "case_created", {})
+        return case_id
+
+    def list_cases(self) -> list[CaseSummary]:
+        rows = self._db.execute(
+            """
+            SELECT c.id, c.created_at, c.updated_at,
+                   (SELECT COUNT(*) FROM facts f WHERE f.case_id = c.id) AS facts,
+                   (SELECT COUNT(*) FROM messages m WHERE m.case_id = c.id) AS messages
+            FROM cases c ORDER BY c.updated_at DESC, c.created_at DESC
+            """
+        ).fetchall()
+        return [CaseSummary(**dict(row)) for row in rows]
+
+    def load(self, case_id: str, today: date) -> tuple[Case, list[Message]]:
+        """The case with its saved facts, and the conversation so far."""
+        self._require(case_id)
+        rows = self._db.execute(
+            "SELECT name, value_json FROM facts WHERE case_id = ?", (case_id,)
+        ).fetchall()
+        known = _facts_from_json({row["name"]: row["value_json"] for row in rows})
+        messages = self._db.execute(
+            "SELECT body_json FROM messages WHERE case_id = ? ORDER BY seq", (case_id,)
+        ).fetchall()
+        history = [_MESSAGES.validate_json(row["body_json"]) for row in messages]
+        return Case(today=today, known=known), history
+
+    def save_turn(self, case_id: str, case: Case, result: TurnResult) -> None:
+        """Save what a turn changed, all at once: facts, new messages and the timeline."""
+        self._require(case_id)
+        now = self._now()
+        with self._transaction():
+            old = {
+                row["name"]: row["value_json"]
+                for row in self._db.execute(
+                    "SELECT name, value_json FROM facts WHERE case_id = ?", (case_id,)
+                )
+            }
+            new = _facts_as_json(case.known)
+            saved = sorted(name for name, value in new.items() if old.get(name) != value)
+            forgotten = sorted(old.keys() - new.keys())
+            for name in saved:
+                self._db.execute(
+                    """
+                    INSERT INTO facts (case_id, name, value_json, source, recorded_at)
+                    VALUES (?, ?, ?, 'victim', ?)
+                    ON CONFLICT (case_id, name) DO UPDATE
+                    SET value_json = excluded.value_json, recorded_at = excluded.recorded_at
+                    """,
+                    (case_id, name, new[name], now),
+                )
+            for name in forgotten:
+                self._db.execute(
+                    "DELETE FROM facts WHERE case_id = ? AND name = ?", (case_id, name)
+                )
+
+            stored = self._db.execute(
+                "SELECT COUNT(*) FROM messages WHERE case_id = ?", (case_id,)
+            ).fetchone()[0]
+            if len(result.messages) < stored:
+                raise ValueError("the turn's messages are shorter than the stored conversation")
+            for seq, message in enumerate(result.messages[stored:], start=stored):
+                self._db.execute(
+                    "INSERT INTO messages (case_id, seq, role, body_json, created_at)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (case_id, seq, message.role, message.model_dump_json(), now),
+                )
+
+            if saved:
+                self._event(case_id, "facts_saved", {"names": saved})
+            if forgotten:
+                self._event(case_id, "facts_forgotten", {"names": forgotten})
+            self._event(
+                case_id,
+                "turn",
+                {
+                    "stopped": result.stopped,
+                    "error": result.error,
+                    "model_calls": result.model_calls,
+                    "tools": [r.name for r in result.tool_calls],
+                    "tool_errors": [r.name for r in result.tool_calls if r.is_error],
+                    "input_tokens": result.usage.input_tokens,
+                    "output_tokens": result.usage.output_tokens,
+                },
+            )
+            self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
+
+    # ------------------------------------------------------------------ timeline and costs
+
+    def events(self, case_id: str) -> list[Event]:
+        rows = self._db.execute(
+            "SELECT at, kind, data_json FROM events WHERE case_id = ? ORDER BY id", (case_id,)
+        ).fetchall()
+        return [Event(row["at"], row["kind"], json.loads(row["data_json"])) for row in rows]
+
+    def log_llm_call(self, case_id: str | None, call: LLMCall) -> None:
+        self._db.execute(
+            """
+            INSERT INTO llm_calls (case_id, at, model, input_tokens, output_tokens, cost_usd,
+                                   latency_ms, stop_reason, error)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                case_id,
+                self._now(),
+                call.model,
+                call.input_tokens,
+                call.output_tokens,
+                call.cost_usd,
+                call.latency_ms,
+                call.stop_reason,
+                call.error,
+            ),
+        )
+
+    def llm_calls(self, case_id: str) -> list[LLMCall]:
+        rows = self._db.execute(
+            """
+            SELECT model, input_tokens, output_tokens, cost_usd, latency_ms, stop_reason, error
+            FROM llm_calls WHERE case_id = ? ORDER BY id
+            """,
+            (case_id,),
+        ).fetchall()
+        return [LLMCall(**dict(row)) for row in rows]
+
+    # ------------------------------------------------------------------ helpers
+
+    def _require(self, case_id: str) -> None:
+        row = self._db.execute("SELECT 1 FROM cases WHERE id = ?", (case_id,)).fetchone()
+        if row is None:
+            raise CaseNotFound(f"no case with id {case_id!r}")
+
+    def _event(self, case_id: str, kind: str, data: dict[str, Any]) -> None:
+        self._db.execute(
+            "INSERT INTO events (case_id, at, kind, data_json) VALUES (?, ?, ?, ?)",
+            (case_id, self._now(), kind, json.dumps(data, ensure_ascii=False)),
+        )
+
+
+def _facts_as_json(known: dict[str, Any]) -> dict[str, str]:
+    """Each fact as JSON text, through FactsUpdate so dates and amounts serialise the same way."""
+    if not known:
+        return {}
+    plain = FactsUpdate.model_validate(known).model_dump(
+        mode="json", exclude_unset=True, exclude={"forget"}
+    )
+    return {name: json.dumps(value, ensure_ascii=False) for name, value in plain.items()}
+
+
+def _facts_from_json(stored: dict[str, str]) -> dict[str, Any]:
+    """Back through FactsUpdate, so dates, amounts and outcomes get their real types again."""
+    plain = {name: json.loads(value) for name, value in stored.items()}
+    return FactsUpdate.model_validate(plain).model_dump(exclude_unset=True, exclude={"forget"})

@@ -2,9 +2,12 @@
 
     python -m fraud_recovery chat
     python -m fraud_recovery chat --today 2027-01-04 --model openai/gpt-oss-20b
+    python -m fraud_recovery chat --today 2027-01-04 --case 3f9c2a1b7d4e   (continue a case)
+    python -m fraud_recovery cases                                         (list saved cases)
 
 `--today` pretends it is another day, so the rules for frauds from 1 Jan 2027 can be tried
-before that date arrives. The case lives in memory and is gone when the chat ends.
+before that date arrives. Cases are saved in a local SQLite database (`--db`, by default
+data/local/cases.db, which git ignores), so a chat can stop and continue later.
 
 Free model tiers may keep what you send, so type **made-up details only**.
 """
@@ -20,14 +23,19 @@ from fraud_recovery.case import Case
 from fraud_recovery.config import PROVIDERS, ConfigError, make_llm
 from fraud_recovery.deadlines import format_day
 from fraud_recovery.llm import Message, Usage
+from fraud_recovery.llm_log import LoggedLLM
 from fraud_recovery.regime import IST
+from fraud_recovery.store import CaseNotFound, CaseStore
 from fraud_recovery.tools import default_registry
+
+DEFAULT_DB = "data/local/cases.db"
 
 EXIT_WORDS = frozenset({"exit", "quit", "bye"})
 
 BANNER = """\
 Fraud-recovery agent: development chat ({model})
 Today is taken as {today}. Use MADE-UP details only: this runs on a free model tier.
+{case_line}
 Type 'exit' to stop."""
 
 
@@ -38,14 +46,19 @@ def chat(
     ask: Callable[[str], str] = input,
     say: Callable[[str], None] = print,
     show_tools: bool = True,
+    history: Sequence[Message] = (),
+    on_turn: Callable[[TurnResult], None] | None = None,
 ) -> list[Message]:
     """Talk until the user types an exit word or input ends. Returns the conversation.
+
+    `history` continues an earlier conversation; `on_turn` is called after every turn (the
+    command-line chat saves the turn there).
 
     Reading input happens here, in plain blocking code, so Ctrl+C works as usual. Each turn runs
     on `runner`, which keeps one event loop for the whole chat: the HTTP client's open
     connections belong to that loop, so a new loop per turn (asyncio.run) would break them.
     """
-    history: list[Message] = []
+    history = list(history)
     usage = Usage()
     model_calls = 0
     while True:
@@ -59,6 +72,8 @@ def chat(
             continue
         result = runner.run(agent.run_turn(case, history, text))
         history = list(result.messages)
+        if on_turn is not None:
+            on_turn(result)
         usage += result.usage
         model_calls += result.model_calls
         if show_tools:
@@ -95,6 +110,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     talk.add_argument("--max-steps", type=int, default=AgentConfig.max_steps)
     talk.add_argument("--hide-tools", action="store_true", help="don't print the tool calls")
+    talk.add_argument("--case", help="continue the saved case with this id")
+    talk.add_argument("--db", default=DEFAULT_DB, help=f"SQLite file (default: {DEFAULT_DB})")
+    listing = commands.add_parser("cases", help="list the saved cases")
+    listing.add_argument("--db", default=DEFAULT_DB, help=f"SQLite file (default: {DEFAULT_DB})")
     return parser.parse_args(argv)
 
 
@@ -102,19 +121,69 @@ def main(argv: Sequence[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")  # so "₹" prints even when output is piped
     args = parse_args(argv)
+    if args.command == "cases":
+        return list_cases(args.db)
     try:
-        llm = make_llm(args.provider, args.model)
+        model = make_llm(args.provider, args.model)
     except ConfigError as exc:
         print(f"Setup problem: {exc}", file=sys.stderr)
         return 2
     today = args.today or datetime.now(IST).date()
-    print(BANNER.format(model=llm.model, today=format_day(today)))
+    store = CaseStore(args.db)
+    try:
+        case_id = args.case or store.create_case()
+        case, history = store.load(case_id, today)
+    except CaseNotFound as exc:
+        print(f"Setup problem: {exc.args[0]}. See them with: python -m fraud_recovery cases")
+        store.close()
+        asyncio.run(model.aclose())
+        return 2
+    llm = LoggedLLM(model, lambda call: store.log_llm_call(case_id, call))
+    print(
+        BANNER.format(model=llm.model, today=format_day(today), case_line=case_line(case_id, case))
+    )
     agent = Agent(llm, default_registry(), AgentConfig(max_steps=args.max_steps))
     with asyncio.Runner() as runner:
         try:
-            chat(agent, Case(today=today), runner, show_tools=not args.hide_tools)
+            chat(
+                agent,
+                case,
+                runner,
+                show_tools=not args.hide_tools,
+                history=history,
+                on_turn=lambda result: store.save_turn(case_id, case, result),
+            )
         except KeyboardInterrupt:
             print("\nStopped.")
         finally:
             runner.run(llm.aclose())
+            store.close()
+    print(f"Case {case_id} is saved. Continue it with: --case {case_id}")
+    return 0
+
+
+def case_line(case_id: str, case: Case) -> str:
+    if not case.known:
+        return f"New case {case_id}."
+    line = f"Continuing case {case_id}: {len(case.known)} facts saved."
+    dates = [value for value in case.known.values() if isinstance(value, date)]
+    if dates and max(dates) > case.today:
+        # Facts dated after "today" make the plan impossible: the case was made with --today.
+        line += (
+            f" Its dates go up to {max(dates).isoformat()}: use --today with that date or later."
+        )
+    return line
+
+
+def list_cases(db: str) -> int:
+    store = CaseStore(db)
+    cases = store.list_cases()
+    store.close()
+    if not cases:
+        print("No saved cases yet.")
+    for summary in cases:
+        print(
+            f"{summary.id}  updated {summary.updated_at}  "
+            f"{summary.facts} facts, {summary.messages} messages"
+        )
     return 0

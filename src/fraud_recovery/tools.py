@@ -22,11 +22,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_core import to_jsonable_python
 
 from fraud_recovery.case import Case, FactsRejected, FactsUpdate
+from fraud_recovery.case_file import rules_label
 from fraud_recovery.contacts import Contact, load_contact_book
 from fraud_recovery.deadlines import CaseFacts, compensation_eligibility, is_older_rules_case
 from fraud_recovery.llm import ToolCall, ToolResult, ToolSpec
 from fraud_recovery.planner import format_inr, plan_actions
-from fraud_recovery.regime import Regime
 from fraud_recovery.rules import load_rule_book
 
 log = logging.getLogger(__name__)
@@ -159,21 +159,12 @@ def _require_facts(case: Case) -> CaseFacts:
     return facts
 
 
-def _rules_label(regime: Regime | None) -> str | None:
-    match regime:
-        case Regime.RBI_2026:
-            return "RBI 2026 rules (frauds on or after 1 Jan 2027)"
-        case Regime.RBI_2017:
-            return "older RBI rules (2017 circular, frauds before 1 Jan 2027)"
-    return None
-
-
 def get_case(case: Case, args: NoArgs) -> dict[str, object]:
     return {
         "today": case.today,
         "facts": case.known,
         "still_needed": case.missing(),
-        "rules": _rules_label(case.regime),
+        "rules": rules_label(case.regime),
     }
 
 
@@ -185,7 +176,7 @@ def record_facts(case: Case, args: FactsUpdate) -> dict[str, object]:
     out: dict[str, object] = {"saved": saved}
     if args.forget:
         out["forgotten"] = sorted(args.forget)
-    return out | {"still_needed": case.missing(), "rules": _rules_label(case.regime)}
+    return out | {"still_needed": case.missing(), "rules": rules_label(case.regime)}
 
 
 def get_action_plan(case: Case, args: NoArgs) -> dict[str, object]:
@@ -210,7 +201,7 @@ def get_action_plan(case: Case, args: NoArgs) -> dict[str, object]:
                 "contacts": [_contact(contacts.contact(cid)) for cid in action.contact_ids],
             }
         )
-    return {"today": case.today, "rules": _rules_label(case.regime), "actions": actions}
+    return {"today": case.today, "rules": rules_label(case.regime), "actions": actions}
 
 
 def check_compensation(case: Case, args: NoArgs) -> dict[str, object]:

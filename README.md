@@ -41,6 +41,14 @@ runs on a scripted fake model.
   results so it can correct itself.
 - **Agent loop** ([`agent.py`](src/fraud_recovery/agent.py)): written by hand, with no agent framework. It has a step limit,
   timeouts, a safe fallback reply that still points to the official helpline, and a record of every tool call for evaluation.
+- **Case file** ([`case_file.py`](src/fraud_recovery/case_file.py)): before every model call, code puts the case in front
+  of the model: the facts saved, what's missing, and the current plan with its dates, official contacts and sources. In
+  live tests the model skipped the plan tool and worked out dates itself; what it must always know no longer depends on it
+  choosing to look.
+- **Case store** ([`store.py`](src/fraud_recovery/store.py)): SQLite tables for cases, facts, the conversation, an
+  append-only timeline, and every model call with its tokens, cost and latency
+  ([`llm_log.py`](src/fraud_recovery/llm_log.py)). Each turn is saved in one transaction, so a case can stop and continue
+  days later.
 - **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
 
 ## How it works (planned)
@@ -108,6 +116,13 @@ Then start a chat. `--today` pretends it is another day, so the rules for frauds
 
 ```powershell
 python -m fraud_recovery chat --today 2027-01-04
+```
+
+The case is saved as you go (in `data/local/cases.db`, which git ignores). Type `exit` to stop, then continue later:
+
+```powershell
+python -m fraud_recovery cases                                  # list saved cases
+python -m fraud_recovery chat --today 2027-01-04 --case <id>    # continue one
 ```
 
 Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about

@@ -80,6 +80,27 @@ def test_a_turn_records_facts_plans_and_replies():
     assert result.usage.input_tokens > 0
 
 
+def test_the_case_file_is_rebuilt_for_every_model_call():
+    # Seen live: the model skipped get_action_plan and worked out dates itself. So code puts the
+    # case and its plan in front of the model, and refreshes it after every tool round.
+    llm = FakeLLM(
+        [
+            asks(call("c1", "record_facts", transaction_date="2027-01-03", gross_loss_inr=40000)),
+            says("Report it to your bank by 7 Jan 2027."),
+        ]
+    )
+    turn(llm, Case(today=TODAY), "I lost 40,000 rupees yesterday")
+    first, second = llm.requests
+    assert "Facts saved: none yet." in first.system
+    assert "Plan: none yet." in first.system.split("CASE FILE.")[1]
+    assert "- gross_loss_inr: ₹40,000" in second.system
+    assert "[DO NOW] Report the fraud to your bank and block" in second.system
+    assert "(due 7 Jan 2027)" in second.system
+    # The fixed instructions stay first, identical on every call (good for prompt caching).
+    fixed = first.system.split("CASE FILE.")[0]
+    assert second.system.startswith(fixed)
+
+
 def test_the_model_sees_each_tool_result_with_its_call_id():
     llm = FakeLLM([asks(call("c1", "get_case")), says("ok")])
     turn(llm, Case(today=TODAY), "hello")

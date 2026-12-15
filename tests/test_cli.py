@@ -10,7 +10,8 @@ from fraud_recovery import cli
 from fraud_recovery.agent import Agent
 from fraud_recovery.case import Case
 from fraud_recovery.config import PROVIDERS, ConfigError, make_llm
-from fraud_recovery.llm import AssistantMessage, FakeLLM, LLMError, ToolCall
+from fraud_recovery.llm import AssistantMessage, FakeLLM, LLMError, ToolCall, UserMessage
+from fraud_recovery.store import CaseStore
 from fraud_recovery.tools import default_registry
 
 TODAY = date(2027, 1, 4)
@@ -94,3 +95,57 @@ def test_make_llm_reads_the_key_from_a_dotenv_file(no_key):
 def test_make_llm_refuses_unknown_providers():
     with pytest.raises(ConfigError, match="unknown provider"):
         make_llm("skynet")
+
+
+def test_a_chat_continues_earlier_history_and_reports_each_turn():
+    earlier = [UserMessage(text="hi"), AssistantMessage(text="Hello, how can I help?")]
+    seen: list[int] = []
+    turns: list[str] = []
+
+    def reply(request):
+        seen.append(len(request.messages))
+        return AssistantMessage(text="ok")
+
+    agent = Agent(FakeLLM([reply]), default_registry())
+    inputs = iter(["what next?"])
+    with asyncio.Runner() as runner:
+        history = cli.chat(
+            agent,
+            Case(today=TODAY),
+            runner,
+            ask=lambda prompt: next(inputs, "exit"),
+            say=lambda text: None,
+            history=earlier,
+            on_turn=lambda result: turns.append(result.reply),
+        )
+    assert seen == [3]  # the two earlier messages, then the new question
+    assert turns == ["ok"]
+    assert history[:2] == earlier and len(history) == 4
+
+
+def test_the_case_line_warns_when_dates_are_after_today():
+    assert cli.case_line("abc", Case(today=TODAY)) == "New case abc."
+    known = {"transaction_date": date(2027, 1, 3), "gross_loss_inr": 40000}
+    assert cli.case_line("abc", Case(today=TODAY, known=known)) == (
+        "Continuing case abc: 2 facts saved."
+    )
+    early = cli.case_line("abc", Case(today=date(2026, 12, 15), known=known))
+    assert "use --today with that date or later" in early and "2027-01-03" in early
+
+
+def test_cases_are_listed(tmp_path, capsys):
+    db = str(tmp_path / "cases.db")
+    assert cli.main(["cases", "--db", db]) == 0
+    assert "No saved cases yet." in capsys.readouterr().out
+    store = CaseStore(db)
+    case_id = store.create_case()
+    store.close()
+    cli.main(["cases", "--db", db])
+    assert f"{case_id}  updated" in capsys.readouterr().out
+
+
+def test_an_unknown_case_id_is_a_setup_problem(no_key, monkeypatch, capsys):
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_only")  # never used: we stop before any call
+    code = cli.main(["chat", "--case", "nope", "--db", str(no_key / "cases.db")])
+    assert code == 2
+    assert "no case with id 'nope'" in capsys.readouterr().out

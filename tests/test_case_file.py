@@ -1,0 +1,99 @@
+"""The case file: the facts and the plan that code puts in front of the model on every call."""
+
+import re
+from datetime import date
+from decimal import Decimal
+
+from fraud_recovery.case import Case
+from fraud_recovery.case_file import render_case_file
+from fraud_recovery.contacts import load_contact_book
+from fraud_recovery.rules import load_rule_book
+
+TODAY = date(2027, 1, 4)
+FRAUD = date(2027, 1, 3)  # report by 7 Jan 2027 (8 Jan only on the looser reading)
+
+
+def story_case(**more) -> Case:
+    known = {"transaction_date": FRAUD, "gross_loss_inr": Decimal(40_000)} | more
+    return Case(today=TODAY, known=known)
+
+
+def test_a_new_case_has_no_plan_and_says_what_is_missing():
+    text = render_case_file(Case(today=TODAY))
+    assert "Facts saved: none yet." in text
+    assert "Still needed before there is a plan: transaction_date, gross_loss_inr." in text
+    assert "Plan: none yet." in text
+
+
+def test_partial_facts_are_shown_without_a_plan():
+    text = render_case_file(Case(today=TODAY, known={"transaction_date": FRAUD}))
+    assert "- transaction_date: 2027-01-03 (3 Jan 2027)" in text
+    assert "Still needed before there is a plan: gross_loss_inr." in text
+    assert "Rules that apply: RBI 2026 rules" in text
+    assert "Plan: none yet." in text
+
+
+def test_the_plan_spells_out_what_each_status_means():
+    text = render_case_file(story_case())
+    assert "1. [DO NOW] Report the fraud to your bank" in text
+    assert "(due 7 Jan 2027)" in text
+    # Seen live: the model computed "by 8 Jan" itself. The looser date is never offered.
+    assert "8 Jan 2027" not in text
+    # Seen live: a "todo" compensation step was read as "ask for the form now".
+    assert "[NOT YET: only later, or only if something happens] Claim one-time compensation" in (
+        text
+    )
+
+
+def test_contacts_come_from_the_allowlist():
+    text = render_case_file(story_case())
+    book = load_contact_book()
+    for line in text.splitlines():
+        if line.strip().startswith("Contact:"):
+            name_and_value = line.strip().removeprefix("Contact: ").split(" (")[0]
+            assert any(name_and_value == f"{c.name}: {c.value}" for c in book.contacts.values()), (
+                line
+            )
+
+
+def test_every_source_reference_is_listed_with_its_real_citation():
+    text = render_case_file(story_case())
+    listed = dict(re.findall(r"^\[(\d+)\] (.+)$", text, flags=re.MULTILINE))
+    used = set(re.findall(r"\[(\d+)\]", "\n".join(re.findall(r"Sources: (.*)", text))))
+    assert used == set(listed)
+    rules = load_rule_book()
+    citations = {f"{rules.citation(c.id)}: {c.title}" for c in rules.cards.values()}
+    assert set(listed.values()) <= citations
+    # The title says what each paragraph is about (76U was cited for the 5-day payment, twice).
+    assert any("76U: How long the compensation scheme runs" in v for v in listed.values())
+
+
+def test_done_steps_are_short_and_facts_keep_a_fixed_order():
+    case = story_case(
+        reported_to_ncrp_on=TODAY,
+        bank_complaint_number="CMP12345",
+        reported_to_bank_on=TODAY,
+        victim_is_individual=True,
+    )
+    text = render_case_file(case)
+    names = re.findall(r"^- (\w+):", text, flags=re.MULTILINE)
+    assert names == [
+        "transaction_date",
+        "gross_loss_inr",
+        "victim_is_individual",
+        "reported_to_bank_on",
+        "bank_complaint_number",
+        "reported_to_ncrp_on",
+    ]
+    assert "- victim_is_individual: yes" in text
+    done = text.split("[DONE] Reported the fraud to your bank")[1].split("\n")
+    assert done[1].strip() == "Reported on 4 Jan 2027."
+    assert not done[2].strip().startswith(("Contact:", "Sources:"))
+
+
+def test_older_rules_cases_get_a_plan_too():
+    case = Case(today=date(2026, 12, 21), known={"transaction_date": date(2026, 12, 20)})
+    case.record({"gross_loss_inr": 15_000})
+    text = render_case_file(case)
+    assert "Rules that apply: older RBI rules" in text
+    assert "Plan, most urgent first:" in text
