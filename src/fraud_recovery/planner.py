@@ -11,7 +11,7 @@ becomes possible later, and what is already done.
 
 from collections.abc import Mapping
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -144,7 +144,11 @@ def _check_today(facts: CaseFacts, today: date) -> None:
 
 
 def format_inr(amount: Decimal) -> str:
-    """Rupees with Indian digit grouping: ₹1,20,000 or ₹24,999.35."""
+    """Rupees with Indian digit grouping: ₹1,20,000 or ₹24,999.35.
+
+    Rounded to the paisa first: unrounded, ₹48,765.999 came out as "₹48,7651.00".
+    """
+    amount = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     whole = int(amount)
     paise = amount - whole
     digits = str(whole)
