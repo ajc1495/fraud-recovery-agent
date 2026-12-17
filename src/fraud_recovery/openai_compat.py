@@ -155,8 +155,12 @@ def from_openai_response(data: dict[str, Any], model: str) -> LLMResponse:
             ),
             model=data.get("model") or model,
         )
-    except (KeyError, IndexError, TypeError) as exc:
+    except KeyError as exc:
         raise LLMError(f"unexpected response from the model API (missing {exc})") from None
+    except (IndexError, TypeError, ValueError) as exc:
+        # ValueError includes Pydantic's ValidationError: an empty tool call id, a null token
+        # count or a list as content got past the checks above and crashed the turn.
+        raise LLMError(f"unexpected response from the model API ({type(exc).__name__})") from None
 
 
 def _tool_call(item: dict[str, Any]) -> ToolCall:

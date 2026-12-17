@@ -252,3 +252,11 @@ def test_a_letter_request_gets_the_urgent_steps_and_the_letter_in_the_first_turn
         f"- {draft.id} [WAITING for the victim to approve] bank_complaint" in llm.requests[1].system
     )
     assert [r.is_error for r in result.tool_calls] == [False, False]
+
+
+def test_an_unexpected_error_from_the_model_still_gives_a_safe_reply():
+    result = turn(FakeLLM([ValueError("a bug in an adapter")]), Case(today=TODAY), "hello")
+    assert result.stopped == "llm_error"
+    assert result.error == "unexpected ValueError"  # the details go to the log, not the victim
+    assert "1930" in result.reply
+    assert_valid_history(result.messages)
