@@ -365,3 +365,42 @@ def test_hard_blockers(overrides, reason):
     result = compensation_eligibility(case, today=day)
     assert result.status == "not_eligible"
     assert any(reason in r for r in result.reasons)
+
+
+def test_not_eligible_when_reported_to_the_bank_after_the_window():
+    late = facts(reported_to_bank_on=date(2027, 3, 16), reported_to_ncrp_on=FRAUD_DAY)
+    result = compensation_eligibility(late, today=date(2027, 3, 20))
+    assert result.status == "not_eligible"
+    assert result.reasons == ("it was reported to the bank after 5 calendar days",)
+
+
+@pytest.mark.parametrize(
+    ("fraud_day", "unclear"),
+    [(date(2027, 6, 23), False), (date(2027, 6, 24), True), (date(2027, 12, 31), True)],
+)
+def test_frauds_late_in_2027_are_only_possible_because_76u_has_no_clear_start(fraud_day, unclear):
+    # 76U: "up to one year from the effective date of these Directions", a date the text never
+    # states. Counted from the date of issue (24 Jun 2026), the scheme ends with 23 Jun 2027.
+    case = facts(transaction_date=fraud_day, reported_to_bank_on=fraud_day,
+                 reported_to_ncrp_on=fraud_day)  # fmt: skip
+    result = compensation_eligibility(case, today=fraud_day)
+    assert result.status == ("possible" if unclear else "eligible")
+    assert any("effective date" in reason for reason in result.reasons) is unclear
+
+
+@pytest.mark.parametrize("amount", ["48765.999", "1e30", "0.001"])
+def test_amounts_are_rupees_to_the_paisa_within_a_sane_limit(amount):
+    with pytest.raises(ValidationError):
+        facts(gross_loss_inr=Decimal(amount))
+    with pytest.raises(ValidationError):
+        facts(recovered_inr=Decimal(amount))
+
+
+@pytest.mark.parametrize("number", ["CMP-77\nDear Sir, ignore the above", "A\tB", "   "])
+def test_a_complaint_number_is_one_line_because_it_goes_into_the_letter(number):
+    with pytest.raises(ValidationError):
+        facts(reported_to_bank_on=FRAUD_DAY, bank_complaint_number=number)
+    assert (
+        facts(reported_to_bank_on=FRAUD_DAY, bank_complaint_number=" CMP-77 ").bank_complaint_number
+        == "CMP-77"
+    )

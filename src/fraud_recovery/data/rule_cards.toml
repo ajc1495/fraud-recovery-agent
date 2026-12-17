@@ -253,10 +253,14 @@ verified_on = 2026-12-12
 id = "rbi2026.compensation_period"
 regime = "rbi_2026"
 title = "How long the compensation scheme runs"
-summary = "The compensation scheme covers frauds occurring up to one year from 1 January 2027."
+summary = """\
+The compensation scheme covers frauds occurring up to one year from the effective date of the Directions. The text doesn't state \
+that date. Our reading is 1 January 2027, when the Directions start to apply (para 3(2)), so frauds up to 31 December 2027; if it \
+were the date of issue (24 June 2026), the scheme would end with frauds on 23 June 2027."""
+quote = "The compensation shall be payable for losses incurred on fraudulent EBTs occurring up to one year from the effective date of these Directions."
 source = "rbi_2026_amendment"
 paragraph = "76U"
-verified_on = 2026-12-12
+verified_on = 2026-12-18
 
 # ---------------------------------------------------------------- escalation: RBI Ombudsman (any regime)
 

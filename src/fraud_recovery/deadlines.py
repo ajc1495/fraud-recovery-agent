@@ -44,6 +44,11 @@ COMPENSATION_MAX_GROSS_LOSS = Decimal(50_000)  # 76T(1)
 COMPENSATION_SHARE = Decimal("0.85")  # 76T(1)
 COMPENSATION_CAP = Decimal(25_000)  # 76T(1)
 COMPENSATION_LAST_FRAUD_DATE = date(2027, 12, 31)  # 76U: up to one year from 1 Jan 2027
+# 76U counts that year from "the effective date of these Directions", a date the text never
+# states. Our reading is 1 Jan 2027, when they start to apply (para 3(2)). Counted from the date
+# of issue (24 Jun 2026) instead, the scheme would cover frauds only up to 23 Jun 2027, so later
+# frauds get "ask the bank", never a confident "eligible".
+COMPENSATION_SURELY_COVERS_UNTIL = date(2027, 6, 23)
 
 # RBI Ombudsman Scheme, 2026 (rule cards rbios2026.when_to_file and rbios2026.filing_window)
 OMBUDSMAN_MIN_WAIT_DAYS = 30  # or the RBI timeline for the complaint, whichever is longer
@@ -408,6 +413,11 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
 
     if facts.transaction_date > COMPENSATION_LAST_FRAUD_DATE:
         blockers.append("the scheme covers frauds up to one year from 1 Jan 2027")
+    elif facts.transaction_date > COMPENSATION_SURELY_COVERS_UNTIL:
+        open_points.append(
+            "ask the bank whether the scheme still covers a fraud on this date: RBI counts its "
+            "one year from an effective date the rules don't state"
+        )
     if facts.gross_loss_inr > COMPENSATION_MAX_GROSS_LOSS:
         blockers.append("the gross loss is more than ₹50,000")
     if facts.victim_is_individual is False:
