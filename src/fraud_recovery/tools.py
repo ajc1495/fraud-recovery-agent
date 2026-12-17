@@ -296,15 +296,17 @@ def check_compensation(case: Case, args: NoArgs) -> dict[str, object]:
 
 COMPENSATION_CONDITION = (
     "the bank finds the loss was due to the victim's negligence (for example, an OTP or PIN was "
-    "shared). A victim who wasn't negligent has zero liability instead and gets the full amount "
-    "back: always if the bank was at fault, and for a third-party fraud if it was reported to the "
-    "bank within 5 calendar days. Once the bank receives the compensation application form, the "
-    "bank has 5 calendar days to pay."
+    "shared). Instead, the victim gets the full amount back (zero liability) if the bank was at "
+    "fault, whenever it was reported; or if a payment they didn't authorise was due to a "
+    "third-party breach (a failure that was neither the bank's nor theirs, such as a UPI app's or "
+    "telecom provider's) and they reported it to the bank within 5 calendar days. Once the bank "
+    "receives the compensation application form, the bank has 5 calendar days to pay."
 )
 _LIABILITY_RULES = (
     "rbi2026.customer_negligence_liability",
     "rbi2026.zero_liability_bank_negligence",
     "rbi2026.zero_liability_third_party",
+    "rbi2026.third_party_breach",
 )
 
 

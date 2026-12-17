@@ -17,7 +17,7 @@ from enum import Enum
 
 from fraud_recovery.case import Case
 from fraud_recovery.contacts import load_contact_book
-from fraud_recovery.deadlines import CaseFacts, format_day
+from fraud_recovery.deadlines import CaseFacts, MoneyLeft, format_day, rules_cover
 from fraud_recovery.letters import bank_complaint
 from fraud_recovery.outbox import DraftKind, OutboxStatus
 from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions, urgent_actions
@@ -61,6 +61,7 @@ def render_case_file(case: Case) -> str:
         lines.append("Still needed before there is a plan: " + ", ".join(missing) + ".")
     if label := rules_label(case.regime):
         lines.append(f"Rules that apply: {label}.")
+    lines += _coverage_lines(case)
     lines += _outbox_lines(case)
 
     facts = case.facts
@@ -88,6 +89,41 @@ def render_case_file(case: Case) -> str:
     for number, rule_id in enumerate(sources, start=1):
         lines.append(f"[{number}] {rules.citation(rule_id)}: {rules.card(rule_id).title}")
     return "\n".join(lines)
+
+
+def _coverage_lines(case: Case) -> list[str]:
+    how = case.known.get("how_money_left")
+    if how is None:
+        return [
+            "Not known yet: how_money_left. Ask how the money left before saying the bank must "
+            "refund: it decides whether RBI's liability rules cover this."
+        ]
+    older = None if case.regime is None else case.regime is Regime.RBI_2017
+    if rules_cover(how, older) is False:
+        why = "the victim made it themselves"
+        if older and how is MoneyLeft.PAID_UNDER_THREAT:
+            why += ", and the older rules cover only payments the customer didn't authorise"
+        return [
+            f"RBI's liability rules likely don't cover this payment: {why}. {_TELL_ONCE} Never "
+            "say the bank must refund it or that compensation applies; reporting fast is what "
+            "still helps."
+        ]
+    if how is MoneyLeft.PAID_UNDER_THREAT and older is False:
+        return [
+            "The victim made this payment under threat: RBI's rules count it as a fraud, but "
+            "their 5-day zero-liability rule is for payments the customer didn't authorise, so "
+            f"it likely doesn't apply. {_TELL_ONCE} Never say that reporting in time gets them "
+            "the full amount back."
+        ]
+    return []
+
+
+# Seen live: told only what not to say, the model said nothing, leaving the victim expecting a
+# refund. So the case file tells it to say it, once.
+_TELL_ONCE = (
+    "Tell the victim this once, kindly, as likely rather than certain, in your first reply after "
+    "learning it, so they aren't counting on a refund."
+)
 
 
 _DRAFT_STATUS = {

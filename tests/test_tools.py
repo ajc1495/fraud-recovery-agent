@@ -206,7 +206,11 @@ def test_compensation_for_a_2027_fraud():
         "rbi2026.customer_negligence_liability",
         "rbi2026.zero_liability_bank_negligence",
         "rbi2026.zero_liability_third_party",
+        "rbi2026.third_party_breach",
     }
+    assert (
+        "a payment they didn't authorise was due to a third-party breach" in out["applies_only_if"]
+    )  # not "a third-party fraud": a victim threatened into paying would read that as theirs
     # Seen live: "never claimed before" was said but not saved, so it stayed open.
     assert "save it with record_facts" in out["next"]
 
@@ -364,3 +368,23 @@ def test_propose_action_cant_write_the_bank_complaint():
     result = run(case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER)
     assert result.is_error and "kind" in result.content
     assert case.outbox == []
+
+
+def test_how_the_money_left_is_a_fixed_choice_the_model_can_save():
+    spec = {s.name: s for s in default_registry().specs()}["record_facts"]
+    field = spec.input_schema["properties"]["how_money_left"]
+    choices = field["anyOf"][0]["enum"]
+    assert field["anyOf"][0]["description"] == "How the money left the victim's account."
+    assert choices == [
+        "taken_without_victim",
+        "credentials_tricked",
+        "paid_under_threat",
+        "paid_after_deception",
+    ]
+    assert "if it isn't clear, ask" in field["description"]
+    case = known_case()
+    assert run_ok(case, "record_facts", how_money_left="paid_after_deception")["saved"] == [
+        "how_money_left"
+    ]
+    result = run(case, "record_facts", how_money_left="phishing")
+    assert result.is_error and "how_money_left" in result.content
