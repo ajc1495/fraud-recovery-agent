@@ -121,7 +121,9 @@ def test_the_mailto_link_carries_the_exact_text():
     link = urlsplit(mailto_link(draft))
     assert (link.scheme, unquote(link.path)) == ("mailto", "crpc@rbi.org.in")
     query = parse_qs(link.query)
-    assert query == {"subject": [draft.subject], "body": [body]}
+    # The same text, with line breaks as CRLF, as the mailto standard requires (RFC 6068).
+    assert query == {"subject": [draft.subject], "body": [body.replace("\n", "\r\n")]}
+    assert "%0D%0A" in link.query
 
 
 def test_a_bank_draft_link_leaves_the_recipient_empty():
