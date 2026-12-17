@@ -86,7 +86,7 @@ the bank's 24x7 fraud reporting channel and grievance process, RBI's complaint s
 | Burden of proof | On the bank (76K). A rejection must give reasons and supporting details (76S) |
 | Resolution time | Within the bank's policy, max **45 calendar days** (domestic) or 60 (cross-border) (76Q) |
 | Reversal | Value-dated to the fraud date, no interest loss (76R). Credit cards: shadow reversal within 5 calendar days |
-| **Compensation (new)** | For negligence cases, gross loss up to **₹50,000**: **85% of net loss or ₹25,000, whichever is lower**, once in a lifetime. Conditions: reported to **1930/cybercrime.gov.in AND the bank within 5 calendar days**. The bank pays within 5 calendar days of the application (76T). Applies to frauds up to one year after the effective date (76U) |
+| **Compensation (new)** | For negligence cases, gross loss up to **₹50,000**: **85% of net loss or ₹25,000, whichever is lower**, once in a lifetime. Conditions: reported to **1930/cybercrime.gov.in AND the bank within 5 calendar days**. The bank pays within 5 calendar days of the application (76T). Applies to frauds up to one year after "the effective date of these Directions" (76U), a date the text doesn't state: our reading is 1 Jan 2027 (para 3(2)), so frauds after 23 Jun 2027 (one year from the date of issue) get "ask the bank", never a confident "eligible" |
 | Coercion | A payment the customer made "under coercion or duress" counts as a fraudulent transaction (4(15A)), relevant to "digital arrest" scams. 76L, 76N and 76O are written for any fraudulent transaction, but 76M only for unauthorised ones, so our reading: zero liability only if the bank was at fault, otherwise the bank decides (and compensation if it finds negligence) |
 
 **Transactions before 1 Jan 2027** (RBI's circular of 6 July 2017, later consolidated into the 2025 Responsible Business Conduct
@@ -95,7 +95,7 @@ Directions; the 2026 amendment applies only from 1 Jan 2027 and has no transitio
 | Rule | What it says (paraphrased, with paragraph of the 2017 circular) |
 |---|---|
 | Bank at fault | Zero liability, whether reported or not (6(i)) |
-| Third-party breach | Zero liability if reported within **3 working days** of the bank's alert (6(ii)); capped liability at **4–7 working days**: ₹5,000, ₹10,000 or ₹25,000 by account type (7(ii), Table 1); the bank's policy after that (7) |
+| Third-party breach | Zero liability if reported within **3 working days** of the bank's alert (6(ii)); capped liability **per transaction** at **4–7 working days**: the transaction value or ₹5,000, ₹10,000 or ₹25,000 by account type, whichever is lower (7(ii), Table 1); the bank's policy after that (7) |
 | Customer negligence | The customer bears the loss until they report it; the bank bears any loss after (7(i)) |
 | Working days | Counted by the home branch's working schedule, excluding the day the alert was received (8). Because that needs the branch's holiday calendar, the product **explains** these windows instead of computing dates |
 | Shadow credit | Within 10 working days of the report, value-dated (9) |
@@ -318,7 +318,10 @@ from day one, and a monthly spend cap in code refuses to run past it.
 ## 12. Risks and open questions
 
 - **Legal accuracy:** mitigated by verified rule cards, citations everywhere, and "not legal advice". Open questions: whether RBI or the
-  Ombudsman read coercion and deceived payments as we do (see "How the money left" in section 4), the exact clauses of the Ombudsman Scheme 2026 (so far checked against RBI's FAQs), the frozen-funds release process.
+  Ombudsman read coercion and deceived payments as we do (see "How the money left" in section 4), the exact clauses of the Ombudsman Scheme 2026 (so far checked against RBI's FAQs), the frozen-funds release process, and the "effective date" that 76U counts the compensation scheme's year from.
+- **A fraud over several days:** a case records one transaction date, the first, so every window is counted from it. That is safe for
+  "report by" dates, but a later payment may still be inside its own 5-day window when the first is not. Recording each payment is an
+  open design question.
 - **High stakes for distressed users:** urgent steps come first, with clear language and no false hope.
 - **RBI's own chatbot may overlap at the ombudsman stage:** our value is the whole journey, especially the first 5 days.
 - **Rules change:** versioned rule cards with effective dates make updates cheap.
