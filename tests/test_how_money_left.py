@@ -144,7 +144,7 @@ def test_a_payment_under_threat_from_2027_is_a_fraud_but_not_one_refunded_for_re
     assert "count a payment you made under threat as a fraud" in bank.detail
     assert "so it likely doesn't cover this one" in bank.detail
     assert "full amount back only if the bank was at fault" in bank.detail
-    assert "it wasn't your fault, you get the full amount back" not in bank.detail
+    assert "gets you the full amount back" not in bank.detail
     # The window stays for compensation (a ₹40,000 loss), which needs a report within 5 days.
     assert bank.due == date(2027, 1, 7)
     assert "It is also a condition for compensation" in bank.detail
@@ -174,14 +174,68 @@ def test_the_compensation_step_doesnt_promise_a_threatened_victim_the_full_amoun
     assert "rbi2026.zero_liability_third_party" not in compensation.rule_ids
 
 
-def test_a_payment_taken_without_the_victim_is_planned_as_before():
-    assert plan(how_money_left=M.TAKEN_WITHOUT_VICTIM) == plan()
-    assert plan(OLD, TODAY_OLD, how_money_left=M.TAKEN_WITHOUT_VICTIM) == plan(OLD, TODAY_OLD)
+def test_the_compensation_step_for_a_payment_taken_without_the_victim():
+    steps = plan(how_money_left=M.TAKEN_WITHOUT_VICTIM, reported_to_bank_on=NEW,
+                 reported_to_ncrp_on=NEW, compensation_claimed_before=False)  # fmt: skip
+    compensation = steps[ActionKind.CLAIM_COMPENSATION]
+    assert (
+        "If the bank doesn't find you negligent, you get the full amount back instead"
+        in compensation.detail
+    )
+    assert "rbi2026.burden_of_proof" in compensation.rule_ids
+
+
+CONDITION = "If someone else made the payment without you, and you gave no one a code, PIN or"
+
+
+@pytest.mark.parametrize(("when", "today"), [(NEW, TODAY_NEW), (OLD, TODAY_OLD)])
+def test_while_unknown_the_full_refund_comes_with_its_condition(when, today):
+    # "If it wasn't your fault, you get the full amount back" read as a promise to a victim who
+    # paid under threat: they believe it wasn't their fault. So the condition is spelled out.
+    unknown = plan(when, today)
+    taken = plan(when, today, how_money_left=M.TAKEN_WITHOUT_VICTIM)
+    assert unknown.keys() == taken.keys()
+    for kind in unknown:  # the same steps and dates; only the wording differs
+        assert (unknown[kind].status, unknown[kind].due) == (taken[kind].status, taken[kind].due)
+    assert CONDITION in unknown[ActionKind.REPORT_TO_BANK].detail
+    assert CONDITION not in taken[ActionKind.REPORT_TO_BANK].detail
+    for steps in (unknown, taken):
+        assert "wasn't your fault" not in steps[ActionKind.REPORT_TO_BANK].detail
+
+
+def test_in_the_window_the_full_refund_holds_unless_the_bank_proves_negligence():
+    bank = plan(how_money_left=M.TAKEN_WITHOUT_VICTIM)[ActionKind.REPORT_TO_BANK]
+    assert bank.detail.endswith(
+        "Report by 7 Jan 2027. Reporting within 5 calendar days of the fraud gets you the full "
+        "amount back, unless the bank proves you were negligent. It is also a condition for "
+        "compensation if the bank finds you negligent."
+    )
+    assert "rbi2026.burden_of_proof" in bank.rule_ids  # 76K: the burden is on the bank
+
+
+def test_after_the_window_the_bank_at_fault_still_means_a_full_refund():
+    # 76L applies "irrespective of whether the customer reported": a late victim isn't out of
+    # options, and must not be told only that "the bank's policy decides".
+    bank = plan(today=date(2027, 1, 20), how_money_left=M.TAKEN_WITHOUT_VICTIM)[
+        ActionKind.REPORT_TO_BANK
+    ]
+    assert bank.due is None
+    assert "if the bank was at fault, you still get the full amount back" in bank.detail
+    assert "rbi2026.zero_liability_bank_negligence" in bank.rule_ids
+
+
+def test_the_older_rules_cap_liability_per_transaction_and_keep_the_bank_at_fault_route():
+    bank = plan(OLD, TODAY_OLD, how_money_left=M.TAKEN_WITHOUT_VICTIM)[ActionKind.REPORT_TO_BANK]
+    assert "your liability is capped per transaction (₹5,000 to ₹25,000" in bank.detail
+    assert "If the bank was at fault, you have zero liability whenever you report." in bank.detail
+    assert "rbi2017.zero_liability_bank_negligence" in bank.rule_ids  # para 6(i)
 
 
 def test_a_code_tricked_out_of_the_victim_counts_as_negligence_under_both_rules():
     new = plan(how_money_left=M.CREDENTIALS_TRICKED)[ActionKind.REPORT_TO_BANK]
     assert "count giving someone a code, PIN or password as negligence" in new.detail
+    assert "unless the bank was also at fault" in new.detail
+    assert "rbi2026.zero_liability_bank_negligence" in new.rule_ids
     assert "apart from what the compensation scheme covers" in new.detail
     assert new.due is not None  # still: report within the window, for compensation
     assert "rbi2026.zero_liability_third_party" not in new.rule_ids  # negligence, not a breach
@@ -193,9 +247,18 @@ def test_a_code_tricked_out_of_the_victim_counts_as_negligence_under_both_rules(
         new.rule_ids
     )
     old = plan(OLD, TODAY_OLD, how_money_left=M.CREDENTIALS_TRICKED)[ActionKind.REPORT_TO_BANK]
-    assert "the loss up to your report is yours" in old.detail
-    assert "rbi2017.customer_negligence_liability" in old.rule_ids
+    assert "unless the bank was also at fault, the loss up to your report is yours" in old.detail
+    assert {"rbi2017.customer_negligence_liability", "rbi2017.zero_liability_bank_negligence"} <= (
+        set(old.rule_ids)
+    )
     assert "zero liability" not in old.detail
+
+
+def test_a_deceived_payment_before_2027_is_told_the_older_rules_likely_dont_cover_it():
+    bank = plan(OLD, TODAY_OLD, how_money_left=M.PAID_AFTER_DECEPTION)[ActionKind.REPORT_TO_BANK]
+    assert "You made this payment yourself after being deceived." in bank.detail
+    assert "The older RBI rules (frauds before 1 Jan 2027) cover only payments" in bank.detail
+    assert bank.rule_ids == ("rbi2017.scope",)
 
 
 # ------------------------------------------------------------------ the case file
@@ -227,7 +290,18 @@ def test_the_case_file_tells_the_model_to_warn_a_threatened_victim():
     assert "RBI's rules count it as a fraud, but their 5-day zero-liability rule" in text
     assert "Tell the victim this once, kindly" in text
     assert "Never say that reporting in time gets them the full amount back" in text
-    assert "If you report within 5 calendar days of the fraud and it wasn't your fault" not in text
+    assert "gets you the full amount back" not in text
+
+
+def test_the_case_file_says_why_the_older_rules_dont_cover_a_threatened_payment():
+    case = Case(today=TODAY_OLD)
+    case.record({"transaction_date": "2026-12-14", "gross_loss_inr": 40000,
+                 "how_money_left": "paid_under_threat"})  # fmt: skip
+    text = render_case_file(case)
+    assert (
+        "the victim made it themselves, and the older rules cover only payments the customer "
+        "didn't authorise." in text
+    )
 
 
 # ------------------------------------------------------------------ the letter

@@ -213,31 +213,39 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
         )
     shared_code = facts.how_money_left is MoneyLeft.CREDENTIALS_TRICKED
     if is_older_rules_case(facts):  # a fraud before 1 Jan 2027: counted in working days
+        older = "This fraud happened before 1 Jan 2027, so the older RBI rules apply."
         if shared_code:
             return Action(
                 kind=kind,
                 status=ActionStatus.TODO,
                 title=title,
                 detail=(
-                    f"{_HOW_TO_REACH_BANK} Report now. This fraud happened before 1 Jan 2027, so "
-                    "the older RBI rules apply. When a code, PIN or password you gave someone was "
-                    "used, they count it as negligence: the loss up to your report is yours, and "
-                    "any loss after you report is the bank's."
+                    f"{_HOW_TO_REACH_BANK} Report now. {older} When a code, PIN or password you "
+                    "gave someone was used, they count it as negligence: unless the bank was also "
+                    "at fault, the loss up to your report is yours, and any loss after you report "
+                    "is the bank's."
                 ),
-                rule_ids=_OLDER_REPORTING_RULES + ("rbi2017.customer_negligence_liability",),
+                rule_ids=_OLDER_REPORTING_RULES
+                + (
+                    "rbi2017.customer_negligence_liability",
+                    "rbi2017.zero_liability_bank_negligence",
+                ),
             )
         return Action(
             kind=kind,
             status=ActionStatus.TODO,
             title=title,
             detail=(
-                f"{_HOW_TO_REACH_BANK} Report now. This fraud happened before 1 Jan 2027, so the "
-                "older RBI rules apply. If it wasn't your fault, reporting within 3 working days "
-                "of the bank's alert means zero liability, and within 4 to 7 working days your "
-                "loss is capped (₹5,000 to ₹25,000, depending on the account). After that, the "
-                "bank's policy decides."
+                f"{_HOW_TO_REACH_BANK} Report now. {older} "
+                + _if_made_without_you(
+                    facts,
+                    "reporting within 3 working days of the bank's alert means zero liability; "
+                    "within 4 to 7 working days, your liability is capped per transaction (₹5,000 "
+                    "to ₹25,000, depending on the account); after that, the bank's policy decides.",
+                )
+                + " If the bank was at fault, you have zero liability whenever you report."
             ),
-            rule_ids=_OLDER_REPORTING_RULES,
+            rule_ids=_OLDER_REPORTING_RULES + ("rbi2017.zero_liability_bank_negligence",),
         )
     # The 2026 rules. There is no 5-day window when neither its zero liability nor compensation
     # can apply (deadline None): then it's simply "report now".
@@ -246,10 +254,15 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
     compensation = window is not None and "rbi2026.compensation" in window.rule_ids
     rules = ("rbi2026.reporting_channels", "rbi2026.bank_first_response")
     if shared_code:
-        rules += ("rbi2026.customer_negligence", "rbi2026.customer_negligence_liability")
+        rules += (
+            "rbi2026.customer_negligence",
+            "rbi2026.customer_negligence_liability",
+            "rbi2026.zero_liability_bank_negligence",
+        )
         detail = (
             f"Report {when}. The rules count giving someone a code, PIN or password as "
-            "negligence: then the loss up to your report is yours"
+            "negligence: then, unless the bank was also at fault, the loss up to your report is "
+            "yours"
             + (", apart from what the compensation scheme covers" if compensation else "")
             + ", and any loss after you report is the bank's."
         )
@@ -257,15 +270,19 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
         rules += _THREAT_RULES
         detail = f"Report {when}. {_UNDER_THREAT}"
     elif window is not None:
-        detail = (
-            f"Report {when}. If you report within 5 calendar days of the fraud and it wasn't "
-            "your fault, you get the full amount back."
+        rules += ("rbi2026.burden_of_proof",)
+        detail = f"Report {when}. " + _if_made_without_you(
+            facts,
+            "reporting within 5 calendar days of the fraud gets you the full amount back, unless "
+            "the bank proves you were negligent.",
         )
     else:
+        rules += ("rbi2026.zero_liability_bank_negligence",)
         detail = (
-            "Report now. The 5-day window has passed, so how much comes back depends on the "
-            "bank's policy, but once you report, the bank must stop further transactions and "
-            "any loss after that is borne by the bank."
+            "Report now. The 5-day window has passed: if the bank was at fault, you still get the "
+            "full amount back; otherwise how much comes back depends on the bank's policy. Once "
+            "you report, the bank must stop further transactions, and any loss after that is "
+            "borne by the bank."
         )
     if compensation:
         detail += " It is also a condition for compensation if the bank finds you negligent."
@@ -277,6 +294,20 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
         due=window.due if window is not None else None,
         latest_possible=window.latest_possible if window is not None else None,
         rule_ids=(deadline.rule_ids if deadline is not None else ()) + rules,
+    )
+
+
+def _if_made_without_you(facts: CaseFacts, outcome: str) -> str:
+    """`outcome`, with its condition spelled out while we don't know how the money left.
+
+    "If it wasn't your fault, you get the full amount back" was too loose: a victim who paid
+    under threat believes it wasn't their fault, and the zero liability isn't for them.
+    """
+    if facts.how_money_left is MoneyLeft.TAKEN_WITHOUT_VICTIM:
+        return outcome[0].upper() + outcome[1:]
+    return (
+        "If someone else made the payment without you, and you gave no one a code, PIN or "
+        f"password: {outcome}"
     )
 
 
@@ -360,9 +391,9 @@ def _not_covered(facts: CaseFacts) -> str:
             "the bank may not have to refund you."
         )
     return (
-        "You made this payment yourself after being deceived. RBI's rules that make banks refund "
-        "fraud losses cover payments made without you, with a code tricked out of you, or under "
-        "threat, so they likely don't cover it, and the bank may not have to refund you."
+        "You made this payment yourself after being deceived. RBI's rules on who bears a fraud "
+        "loss cover payments made without you, with a code tricked out of you, or under threat, "
+        "so they likely don't cover it, and the bank may not have to refund you."
     )
 
 
@@ -463,7 +494,12 @@ def _claim_compensation(facts: CaseFacts, today: date) -> Action | None:
         # is one. A "todo" here made the model send a victim who wasn't at fault to ask for the
         # compensation form, as if it replaced the full refund.
         if third_party_zero_liability_may_apply(facts):
-            instead = "If you weren't at fault, you get the full amount back instead"
+            instead = "If the bank doesn't find you negligent, you get the full amount back instead"
+            if facts.how_money_left is None:  # "not negligent" alone would fit a threat too
+                instead = (
+                    "If someone else made the payment without you and the bank doesn't find you "
+                    "negligent, you get the full amount back instead"
+                )
             zero_rules = _ZERO_LIABILITY_RULES
         else:  # paid under threat, or a code given away: only the bank's fault means a full refund
             instead = "If the bank was at fault, you get the full amount back instead"
@@ -491,10 +527,11 @@ def _claim_compensation(facts: CaseFacts, today: date) -> Action | None:
 
 
 # For a victim who wasn't negligent: the bank was at fault (76L), or a third party was and the
-# fraud was reported in time (76M).
+# fraud was reported in time (76M). The bank must prove negligence (76K).
 _ZERO_LIABILITY_RULES = (
     "rbi2026.zero_liability_bank_negligence",
     "rbi2026.zero_liability_third_party",
+    "rbi2026.burden_of_proof",
 )
 
 
