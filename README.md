@@ -54,6 +54,12 @@ runs on a scripted fake model.
   reads the exact text and approves it in the app ([`commands.py`](src/fraud_recovery/commands.py)); the approval is tied
   to a hash of that text, and only then does the app open it in the victim's own email app. Recipients come only from the
   verified contacts.
+- **Bank complaint letter** ([`letters.py`](src/fraud_recovery/letters.py)): written by code, not the model, from the
+  facts the victim gave, citing the RBI rules that apply to the fraud's date, with blanks for anything the app doesn't
+  know (name, account number, UTR). It can be drafted in the first message, even before the date is known. In live
+  tests, model-written letters claimed things the victim never said.
+- **Urgent steps first, always**: even before the date is known, the agent tells the victim to report to the bank and
+  block, and to report on 1930, before asking anything.
 - **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
 
 ## How it works (planned)

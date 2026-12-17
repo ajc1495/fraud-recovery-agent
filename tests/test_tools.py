@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import BankOutcome
+from fraud_recovery.letters import bank_complaint
 from fraud_recovery.llm import ToolCall
 from fraud_recovery.rules import load_rule_book
 from fraud_recovery.tools import (
@@ -292,7 +293,7 @@ LETTER = "I was defrauded of Rs 40,000 on 3 Jan 2027. Please reverse the debit."
 
 def test_propose_action_drafts_but_cant_send():
     case = known_case()
-    out = run_ok(case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER)
+    out = run_ok(case, "propose_action", kind="reply_to_bank", subject="Refund", body=LETTER)
     assert out["status"] == "proposed"
     assert out["to"] is None
     assert "You can't send it or approve it" in out["next"]
@@ -301,9 +302,9 @@ def test_propose_action_drafts_but_cant_send():
 
 def test_a_second_draft_says_which_one_it_replaces():
     case = known_case()
-    first = run_ok(case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER)
+    first = run_ok(case, "propose_action", kind="reply_to_bank", subject="Refund", body=LETTER)
     second = run_ok(
-        case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER + " Thanks."
+        case, "propose_action", kind="reply_to_bank", subject="Refund", body=LETTER + " Thanks."
     )
     assert second["replaces"] == [first["id"]]
 
@@ -328,3 +329,38 @@ def test_no_tool_can_approve_or_send():
     names = default_registry().names
     assert "propose_action" in names
     assert not [n for n in names if any(w in n for w in ("send", "approve", "submit", "email"))]
+
+
+def test_the_bank_letter_is_written_by_code_even_before_the_date_is_known():
+    case = new_case(gross_loss_inr=Decimal(48765))
+    out = run_ok(case, "draft_bank_complaint")
+    [draft] = case.outbox
+    assert (out["id"], out["status"], draft.kind) == (draft.id, "proposed", "bank_complaint")
+    assert (draft.subject, draft.body) == bank_complaint(case.known)
+    assert "[date of the fraudulent transaction]" in out["blanks"]
+    assert "written from the case file, so it says only what was saved" in out["next"]
+
+
+def test_drafting_the_same_letter_again_changes_nothing():
+    case = known_case()
+    first = run_ok(case, "draft_bank_complaint")
+    again = run_ok(case, "draft_bank_complaint")
+    assert again["id"] == first["id"] and again["unchanged"] is True
+    assert len(case.outbox) == 1
+
+
+def test_new_facts_give_a_new_letter_that_replaces_the_old():
+    case = new_case(gross_loss_inr=Decimal(48765))
+    first = run_ok(case, "draft_bank_complaint")
+    run_ok(case, "record_facts", transaction_date="2026-12-14")
+    second = run_ok(case, "draft_bank_complaint")
+    assert second["replaces"] == [first["id"]]
+    assert "[date of the fraudulent transaction]" not in second["blanks"]
+    assert "14 Dec 2026" in case.outbox[-1].body
+
+
+def test_propose_action_cant_write_the_bank_complaint():
+    case = known_case()
+    result = run(case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER)
+    assert result.is_error and "kind" in result.content
+    assert case.outbox == []

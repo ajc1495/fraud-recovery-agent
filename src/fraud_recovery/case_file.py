@@ -18,8 +18,9 @@ from enum import Enum
 from fraud_recovery.case import Case
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import CaseFacts, format_day
-from fraud_recovery.outbox import OutboxStatus, Proposal
-from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions
+from fraud_recovery.letters import bank_complaint
+from fraud_recovery.outbox import DraftKind, OutboxStatus
+from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions, urgent_actions
 from fraud_recovery.regime import Regime
 from fraud_recovery.rules import load_rule_book
 
@@ -60,21 +61,25 @@ def render_case_file(case: Case) -> str:
         lines.append("Still needed before there is a plan: " + ", ".join(missing) + ".")
     if label := rules_label(case.regime):
         lines.append(f"Rules that apply: {label}.")
-    lines += _outbox_lines(case.outbox)
+    lines += _outbox_lines(case)
 
     facts = case.facts
     if facts is None:
-        lines.append("Plan: none yet.")
-        return "\n".join(lines)
-    try:
-        actions = plan_actions(facts, case.today)
-    except ValueError as exc:  # the facts are checked on saving, so this shouldn't happen
-        lines.append(f"Plan: unavailable ({exc}).")
-        return "\n".join(lines)
-    lines += ["", "Plan, most urgent first:"]
+        # No dates yet, but some steps are urgent whatever they turn out to be.
+        lines += ["", "Plan: none yet. Urgent whatever the dates:"]
+        actions = urgent_actions(case.known)
+    else:
+        try:
+            actions = plan_actions(facts, case.today)
+        except ValueError as exc:  # the facts are checked on saving, so this shouldn't happen
+            lines.append(f"Plan: unavailable ({exc}).")
+            return "\n".join(lines)
+        lines += ["", "Plan, most urgent first:"]
     sources: list[str] = []  # rule ids, numbered in order of first use
     for number, action in enumerate(actions, start=1):
         lines += _action_lines(number, action, sources)
+    if not sources:
+        return "\n".join(lines)
     lines += [
         "",
         "Sources (cite these exactly; never cite a paragraph for something it doesn't say):",
@@ -93,16 +98,23 @@ _DRAFT_STATUS = {
 }
 
 
-def _outbox_lines(outbox: list[Proposal]) -> list[str]:
-    shown = [p for p in outbox if p.status is not OutboxStatus.SUPERSEDED]
+def _outbox_lines(case: Case) -> list[str]:
+    shown = [p for p in case.outbox if p.status is not OutboxStatus.SUPERSEDED]
     if not shown:
         return []
     lines = ["Outbox (drafts the victim approves and sends; you can't send or approve):"]
     for draft in shown:
         to = draft.to_address or "recipient left for the victim"
-        lines.append(
+        line = (
             f"- {draft.id} [{_DRAFT_STATUS[draft.status]}] {draft.kind}, to {to}: {draft.subject}"
         )
+        if (
+            draft.kind is DraftKind.BANK_COMPLAINT
+            and draft.status is OutboxStatus.PROPOSED
+            and (draft.subject, draft.body) != bank_complaint(case.known)
+        ):
+            line += " (OUT OF DATE: the facts changed; draft it again with draft_bank_complaint)"
+        lines.append(line)
     return lines
 
 

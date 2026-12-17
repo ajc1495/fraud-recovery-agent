@@ -17,7 +17,7 @@ TODAY = date(2027, 1, 4)
 BODY = "I was defrauded of Rs 40,000 on 3 Jan 2027. Please reverse the debit within 10 days."
 
 
-def draft_call(kind="bank_complaint", to=None) -> AssistantMessage:
+def draft_call(kind="reply_to_bank", to=None) -> AssistantMessage:
     arguments = {"kind": kind, "subject": "Unauthorised debit", "body": BODY}
     if to:
         arguments["to_contact_id"] = to
@@ -56,7 +56,7 @@ def store(tmp_path):
     store.close()
 
 
-def with_draft(store, kind="bank_complaint", to=None) -> tuple[str, str]:
+def with_draft(store, kind="reply_to_bank", to=None) -> tuple[str, str]:
     """A saved case whose last turn drafted one message. Returns the case id and the draft id."""
     case_id = store.create_case()
     case, history = store.load(case_id, TODAY)
@@ -119,7 +119,7 @@ def test_listing_showing_and_mistakes(store):
     victim = Victim(store, case_id)
     victim.commands("/outbox")
     assert f"{draft_id}  waiting for you" in victim.said[0]
-    assert "complaint to your bank: Unauthorised debit" in victim.said[0]
+    assert "reply to your bank: Unauthorised debit" in victim.said[0]
     victim.commands(f"/show {draft_id.upper()}")
     assert BODY in victim.text
     victim.commands("/show")
@@ -182,7 +182,7 @@ def test_the_chat_points_out_a_new_draft(store):
     llm = FakeLLM([draft_call(), AssistantMessage(text="I drafted your complaint.")])
     victim = chat(store, case_id, llm, "please write my complaint")
     draft_id = victim.case.outbox[0].id
-    assert f"  [new draft {draft_id}: complaint to your bank. Read it with /show {draft_id}" in (
+    assert f"  [new draft {draft_id}: reply to your bank. Read it with /show {draft_id}" in (
         victim.text
     )
 

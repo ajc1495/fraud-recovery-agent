@@ -188,7 +188,7 @@ def test_a_database_from_a_newer_version_is_refused(tmp_path):
 BODY = "I was defrauded of Rs 40,000 on 3 Jan 2027 and reported it to the bank the same day."
 
 
-def drafts(body: str = BODY, kind: str = "bank_complaint") -> ToolCall:
+def drafts(body: str = BODY, kind: str = "reply_to_bank") -> ToolCall:
     return call("d1", "propose_action", kind=kind, subject="Unauthorised debit", body=body)
 
 
@@ -216,11 +216,11 @@ def test_drafts_are_saved_with_the_turn_and_logged(store):
     assert not result.tool_calls[0].is_error
     [draft] = store.outbox(case_id)
     assert draft == case.outbox[0]
-    assert (draft.status, draft.kind, draft.to_contact_id) == ("proposed", "bank_complaint", None)
+    assert (draft.status, draft.kind, draft.to_contact_id) == ("proposed", "reply_to_bank", None)
     reloaded, _ = store.load(case_id, TODAY)
     assert reloaded.outbox == [draft]
     events = [(e.kind, e.data) for e in store.events(case_id)]
-    assert ("action_proposed", {"id": draft.id, "kind": "bank_complaint"}) in events
+    assert ("action_proposed", {"id": draft.id, "kind": "reply_to_bank"}) in events
 
 
 def test_a_new_draft_supersedes_the_pending_one_in_the_database(store):
