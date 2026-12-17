@@ -81,13 +81,13 @@ the bank's 24x7 fraud reporting channel and grievance process, RBI's complaint s
 | Rule | What it says (paraphrased, with paragraph) |
 |---|---|
 | Bank negligence | Zero customer liability, whether reported or not (76L) |
-| Third-party breach | Zero liability if reported to the bank **within 5 calendar days**; after that, per the bank's policy (76M) |
+| Third-party breach | For an **unauthorised** transaction caused by a failure that is neither the bank's nor the customer's (a UPI app, payment gateway or telecom provider, say; 4(26.1A)): zero liability if reported to the bank **within 5 calendar days**; after that, per the bank's policy (76M) |
 | Customer negligence (e.g. shared an OTP) | Customer bears the loss not covered by compensation, until they report it (76N). Loss after reporting is the bank's (76O) |
 | Burden of proof | On the bank (76K). A rejection must give reasons and supporting details (76S) |
 | Resolution time | Within the bank's policy, max **45 calendar days** (domestic) or 60 (cross-border) (76Q) |
 | Reversal | Value-dated to the fraud date, no interest loss (76R). Credit cards: shadow reversal within 5 calendar days |
 | **Compensation (new)** | For negligence cases, gross loss up to **₹50,000**: **85% of net loss or ₹25,000, whichever is lower**, once in a lifetime. Conditions: reported to **1930/cybercrime.gov.in AND the bank within 5 calendar days**. The bank pays within 5 calendar days of the application (76T). Applies to frauds up to one year after the effective date (76U) |
-| Coercion | A payment the customer made "under coercion or duress" counts as a fraudulent transaction (4(15A)), relevant to "digital arrest" scams. How liability then applies is **not spelled out**: an open question |
+| Coercion | A payment the customer made "under coercion or duress" counts as a fraudulent transaction (4(15A)), relevant to "digital arrest" scams. 76L, 76N and 76O are written for any fraudulent transaction, but 76M only for unauthorised ones, so our reading: zero liability only if the bank was at fault, otherwise the bank decides (and compensation if it finds negligence) |
 
 **Transactions before 1 Jan 2027** (RBI's circular of 6 July 2017, later consolidated into the 2025 Responsible Business Conduct
 Directions; the 2026 amendment applies only from 1 Jan 2027 and has no transition clause, so applying these to older frauds is our reading):
@@ -101,6 +101,20 @@ Directions; the 2026 amendment applies only from 1 Jan 2027 and has no transitio
 | Shadow credit | Within 10 working days of the report, value-dated (9) |
 | Resolution | Within the bank's policy, max **90 days**; if the bank misses it, it must pay as set out in paras 6 to 9 (10) |
 | Burden of proof | On the bank (12) |
+
+**How the money left** decides which liability rules apply, so the agent asks before saying the bank must refund, and saves the answer
+only from what the victim said (never assuming, say, that an OTP was shared):
+
+| How the money left | 2026 rules (2027+ frauds) | Older rules |
+|---|---|---|
+| Taken without the victim (hacked account, cloned card, SIM swap) | A fraud; the 5-day zero liability can apply (76M) | Covered (unauthorised) |
+| Made by someone else with a code or password tricked out of the victim | A fraud (4(15A)), but giving credentials is negligence (4(20C)): the loss up to the report is theirs, apart from compensation (76N) | Negligence: the loss up to the report is theirs (7(i)) |
+| Paid by the victim under threat ("digital arrest") | A fraud (4(15A)), but not unauthorised: no 5-day zero liability; full refund only if the bank was at fault (76L) | Not covered: the circular is about unauthorised transactions (2) |
+| Paid by the victim after being deceived (fake investment, job, sale) | Likely not covered: not made by a third party, not coerced, not unauthorised | Likely not covered |
+
+The last row and the threat row under the older rules are our reading; the texts don't mention such payments. For them the product
+still sends the victim to report at once (to stop further loss, and to 1930), shows no liability deadlines, opens the Ombudsman route
+after the scheme's own 30 days, and drafts a bank letter that asks for help without claiming a right to a refund.
 
 **Ombudsman** (RBI Integrated Ombudsman Scheme, 2026, in force from 1 July 2026; checked against RBI's press release and RBI's FAQs,
 still to be checked against the scheme's own clauses):
@@ -303,8 +317,8 @@ from day one, and a monthly spend cap in code refuses to run past it.
 
 ## 12. Risks and open questions
 
-- **Legal accuracy:** mitigated by verified rule cards, citations everywhere, and "not legal advice". Open questions: how coercion and duress
-  cases are treated, the exact clauses of the Ombudsman Scheme 2026 (so far checked against RBI's FAQs), the frozen-funds release process.
+- **Legal accuracy:** mitigated by verified rule cards, citations everywhere, and "not legal advice". Open questions: whether RBI or the
+  Ombudsman read coercion and deceived payments as we do (see "How the money left" in section 4), the exact clauses of the Ombudsman Scheme 2026 (so far checked against RBI's FAQs), the frozen-funds release process.
 - **High stakes for distressed users:** urgent steps come first, with clear language and no false hope.
 - **RBI's own chatbot may overlap at the ombudsman stage:** our value is the whole journey, especially the first 5 days.
 - **Rules change:** versioned rule cards with effective dates make updates cheap.

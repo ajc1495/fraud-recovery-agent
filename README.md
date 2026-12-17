@@ -58,6 +58,10 @@ runs on a scripted fake model.
   facts the victim gave, citing the RBI rules that apply to the fraud's date, with blanks for anything the app doesn't
   know (name, account number, UTR). It can be drafted in the first message, even before the date is known. In live
   tests, model-written letters claimed things the victim never said.
+- **How the money left**: taken without the victim, a code tricked out of them, paid under threat ("digital arrest") or
+  paid after being deceived. It decides which RBI liability rules apply, so the agent asks before saying the bank must
+  refund. A deceived payment likely isn't covered, and the victim is told so kindly instead of being left to hope; a
+  payment under threat is a fraud under the 2026 rules but doesn't get the 5-day zero liability.
 - **Urgent steps first, always**: even before the date is known, the agent tells the victim to report to the bank and
   block, and to report on 1930, before asking anything.
 - **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
