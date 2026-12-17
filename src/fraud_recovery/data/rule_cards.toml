@@ -464,11 +464,12 @@ regime = "rbi_2017"
 title = "Alerts, 24x7 reporting and acknowledgement"
 summary = """\
 Banks must send SMS alerts for electronic transactions (and emails where registered), give 24x7 reporting through several channels \
-with a direct link on their website's home page, and immediately acknowledge a complaint with a complaint number."""
-quote = "banks must provide customers with 24x7 access through multiple channels"
+with a direct link on their website's home page, and immediately acknowledge a complaint with a complaint number. On receiving a \
+report, the bank must take immediate steps to prevent further unauthorised transactions in the account."""
+quote = "On receipt of report of an unauthorised transaction from the customer, banks must take immediate steps to prevent further unauthorised transactions in the account."
 source = "rbi_2017_circular"
 paragraph = "5"
-verified_on = 2026-12-14
+verified_on = 2026-12-18
 
 [[card]]
 id = "rbi2017.zero_liability_bank_negligence"

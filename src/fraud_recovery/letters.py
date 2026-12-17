@@ -23,6 +23,7 @@ from fraud_recovery.deadlines import (
     RESOLUTION_DAYS_CROSS_BORDER,
     RESOLUTION_DAYS_DOMESTIC,
     RESOLUTION_DAYS_OLDER_RULES,
+    SHADOW_REVERSAL_DAYS,
     MoneyLeft,
     format_day,
     rules_cover,
@@ -92,7 +93,12 @@ def _opening(known: Mapping[str, Any]) -> tuple[str, list[str]]:
     regime = regime_for(when) if when else None
     how: MoneyLeft | None = known.get("how_money_left")
     covered = rules_cover(how, None if regime is None else regime is Regime.RBI_2017)
-    intro, requests = _rules_part(regime, bool(known.get("cross_border")), covered is not False)
+    intro, requests = _rules_part(
+        regime,
+        cross_border=bool(known.get("cross_border")),
+        credit_card=bool(known.get("credit_card")),
+        covered=covered is not False,
+    )
     if how is not None:
         intro += " " + _HOW[how]
     return intro, requests
@@ -112,8 +118,14 @@ _HOW = {
 }
 
 
-def _rules_part(regime: Regime | None, cross_border: bool, covered: bool) -> tuple[str, list[str]]:
-    """The opening sentence and the numbered requests, each citing the rule it relies on."""
+def _rules_part(
+    regime: Regime | None, *, cross_border: bool, credit_card: bool, covered: bool
+) -> tuple[str, list[str]]:
+    """The opening sentence and the numbered requests, each citing the rule it relies on.
+
+    Every version asks first to stop further fraudulent transactions: it limits the loss, and
+    both sets of rules require it (2017 circular, para 5; 2026 Directions, para 76J).
+    """
     if not covered:  # a payment the victim made: ask for help, claim no right to a refund
         return (
             "I am writing to report a fraud on my account.",
@@ -152,6 +164,8 @@ def _rules_part(regime: Regime | None, cross_border: bool, covered: bool) -> tup
             f"I am writing under the {title(circular)} to report a fraudulent "
             "electronic banking transaction on my account.",
             [
+                "Stop any further fraudulent transactions on my account at once "
+                f"(para {para('rbi2017.reporting_and_alerts')}).",
                 "Acknowledge this complaint with a complaint number and the date and time you "
                 f"received it (para {para('rbi2017.reporting_and_alerts')}).",
                 "Credit the amount to my account (shadow reversal) within 10 working days of being "
@@ -165,6 +179,16 @@ def _rules_part(regime: Regime | None, cross_border: bool, covered: bool) -> tup
             ],
         )
     days = RESOLUTION_DAYS_CROSS_BORDER if cross_border else RESOLUTION_DAYS_DOMESTIC
+    # 76R: for a credit card, a provisional credit within 5 calendar days of the report.
+    shadow = (
+        [
+            "Give me a shadow (provisional) reversal of the amount on my card within "
+            f"{SHADOW_REVERSAL_DAYS} calendar days of receiving this complaint "
+            f"(para {para('rbi2026.reversal')})."
+        ]
+        if credit_card
+        else []
+    )
     return (
         f"I am writing under the {title('rbi2026.resolution_time')} to report a fraudulent "
         "electronic banking transaction on my account.",
@@ -173,6 +197,7 @@ def _rules_part(regime: Regime | None, cross_border: bool, covered: bool) -> tup
             f"(para {para('rbi2026.bank_first_response')}).",
             "Acknowledge this complaint with a complaint number and the date and time you "
             f"received it (para {para('rbi2026.acknowledgement')}).",
+            *shadow,
             "Examine my liability and reverse the amount to my account as the Directions provide "
             f"(paras {para('rbi2026.zero_liability_bank_negligence')} to "
             f"{para('rbi2026.customer_negligence_liability').split(', ')[-1]}).",
