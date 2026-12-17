@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.contacts import load_contact_book
-from fraud_recovery.deadlines import BankOutcome
+from fraud_recovery.deadlines import BankOutcome, MoneyLeft
 from fraud_recovery.letters import bank_complaint
 from fraud_recovery.llm import ToolCall
 from fraud_recovery.rules import load_rule_book
@@ -343,6 +343,19 @@ def test_the_bank_letter_is_written_by_code_even_before_the_date_is_known():
     assert (draft.subject, draft.body) == bank_complaint(case.known)
     assert "[date of the fraudulent transaction]" in out["blanks"]
     assert "written from the case file, so it says only what was saved" in out["next"]
+
+
+def test_the_tool_shows_the_model_exactly_what_the_letter_asks_for():
+    # Without them, a live model "summarised" requests the letter doesn't make.
+    case = new_case(transaction_date=date(2026, 12, 15), gross_loss_inr=Decimal(30000),
+                    how_money_left=MoneyLeft.PAID_AFTER_DECEPTION)  # fmt: skip
+    out = run_ok(case, "draft_bank_complaint")
+    asks = out["asks"]
+    assert len(asks) == 3 and "help recover the money" in asks[-1]
+    numbered = [line.split(". ", 1)[1] for line in case.outbox[0].body.splitlines()
+                if line[:1].isdigit()]  # fmt: skip
+    assert asks == numbered
+    assert "asks: only these, as written" in out["next"]
 
 
 def test_drafting_the_same_letter_again_changes_nothing():

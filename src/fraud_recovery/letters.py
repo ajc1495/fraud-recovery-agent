@@ -67,12 +67,7 @@ def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
             f"on {format_day(ncrp_on)}."
         )
 
-    regime = regime_for(when) if when else None
-    how: MoneyLeft | None = known.get("how_money_left")
-    covered = rules_cover(how, None if regime is None else regime is Regime.RBI_2017)
-    intro, requests = _rules_part(regime, bool(known.get("cross_border")), covered is not False)
-    if how is not None:
-        intro += " " + _HOW[how]
+    intro, requests = _opening(known)
     paragraphs = [
         "To: [your bank's name]",
         "Dear Sir or Madam,",
@@ -83,6 +78,24 @@ def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
         "Yours faithfully,\n[your name]\n[your registered mobile number]",
     ]
     return subject, "\n\n".join(paragraphs)
+
+
+def bank_complaint_requests(known: Mapping[str, Any]) -> list[str]:
+    """What the letter asks the bank for: the tool shows these to the model, so it can tell the
+    victim without guessing (it can't see the letter itself)."""
+    return _opening(known)[1]
+
+
+def _opening(known: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """The opening paragraph and the numbered requests, for the rules that apply to this case."""
+    when: date | None = known.get("transaction_date")
+    regime = regime_for(when) if when else None
+    how: MoneyLeft | None = known.get("how_money_left")
+    covered = rules_cover(how, None if regime is None else regime is Regime.RBI_2017)
+    intro, requests = _rules_part(regime, bool(known.get("cross_border")), covered is not False)
+    if how is not None:
+        intro += " " + _HOW[how]
+    return intro, requests
 
 
 # What the victim said about how the money left, in their words for the letter. Each sentence

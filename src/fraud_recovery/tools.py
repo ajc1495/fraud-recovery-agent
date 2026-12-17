@@ -26,7 +26,7 @@ from fraud_recovery.case import Case, FactsRejected, FactsUpdate
 from fraud_recovery.case_file import rules_label
 from fraud_recovery.contacts import Contact, load_contact_book
 from fraud_recovery.deadlines import CaseFacts, compensation_eligibility, is_older_rules_case
-from fraud_recovery.letters import bank_complaint
+from fraud_recovery.letters import bank_complaint, bank_complaint_requests
 from fraud_recovery.llm import ToolCall, ToolResult, ToolSpec
 from fraud_recovery.outbox import (
     Draft,
@@ -224,10 +224,12 @@ def draft_bank_complaint(case: Case, args: NoArgs) -> dict[str, object]:
         out = {"id": proposal.id, "status": proposal.status}
         if superseded:
             out["replaces"] = superseded
+    out["asks"] = bank_complaint_requests(case.known)
     out["blanks"] = blanks(f"{subject}\n{body}")
     out["next"] = (
         "The app shows the victim this letter to approve. It was written from the case file, so "
-        "it says only what was saved. Tell them in a sentence what it asks the bank for, and that "
+        "it says only what was saved. Tell them in a sentence what it asks the bank for (asks: "
+        "only these, as written), and that "
         "they fill in the blanks in their email app (the app doesn't collect their name or "
         "account number). It has no address: they send it to the complaint email or form on "
         "their bank's official website or app. It is the written record: reporting on the bank's "
