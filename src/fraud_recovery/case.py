@@ -28,10 +28,11 @@ REQUIRED_FACTS = ("transaction_date", "gross_loss_inr")
 FactName = Literal[tuple(CaseFacts.model_fields)]  # type: ignore[valid-type]
 
 
-# This is also the input of the record_facts tool. Its docstring and field descriptions end up
-# in the JSON Schema the model sees, so they are written for the model: they are instructions.
-class FactsUpdate(BaseModel):
-    """Facts about the case. Give only the ones you learned; null changes nothing."""
+# Every fact a case can hold, as tool input: record_facts (through FactsUpdate) and the MCP
+# server's tools. The docstrings and field descriptions end up in the JSON Schema a model sees,
+# so they are written for the model: they are instructions.
+class FactFields(BaseModel):
+    """Facts about a digital banking fraud case in India. Give only the ones you know."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -103,6 +104,11 @@ class FactsUpdate(BaseModel):
     ombudsman_filed_on: date | None = Field(
         default=None, description="Date a complaint was filed with the RBI Ombudsman"
     )
+
+
+class FactsUpdate(FactFields):
+    """Facts about the case. Give only the ones you learned; null changes nothing."""
+
     # Deleting is explicit. When null meant "delete", a live run wiped the transaction date and
     # the amount: the model didn't know they were saved and sent null for "unknown".
     forget: list[FactName] = Field(  # type: ignore[valid-type]
