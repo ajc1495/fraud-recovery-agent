@@ -128,7 +128,12 @@ def test_compensation_waits_for_the_banks_reply():
     compensation = by_kind(plan_actions(reported(), today=date(2027, 3, 12)))[K.CLAIM_COMPENSATION]
     assert compensation.status is S.NOT_YET
     assert compensation.detail.startswith("Only after the bank's reply.")
-    assert "If you weren't at fault, you get the full amount back instead" in compensation.detail
+    # How the money left isn't known here, so the full refund comes with its condition.
+    assert (
+        "If someone else made the payment without you and the bank doesn't find you negligent, "
+        "you get the full amount back instead" in compensation.detail
+    )
+    assert "weren't at fault" not in compensation.detail
     assert "rbi2026.zero_liability_third_party" in compensation.rule_ids
 
 

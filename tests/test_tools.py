@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.contacts import load_contact_book
-from fraud_recovery.deadlines import BankOutcome
+from fraud_recovery.deadlines import BankOutcome, MoneyLeft
 from fraud_recovery.letters import bank_complaint
 from fraud_recovery.llm import ToolCall
 from fraud_recovery.rules import load_rule_book
@@ -206,7 +206,11 @@ def test_compensation_for_a_2027_fraud():
         "rbi2026.customer_negligence_liability",
         "rbi2026.zero_liability_bank_negligence",
         "rbi2026.zero_liability_third_party",
+        "rbi2026.third_party_breach",
     }
+    assert (
+        "a payment they didn't authorise was due to a third-party breach" in out["applies_only_if"]
+    )  # not "a third-party fraud": a victim threatened into paying would read that as theirs
     # Seen live: "never claimed before" was said but not saved, so it stayed open.
     assert "save it with record_facts" in out["next"]
 
@@ -341,6 +345,19 @@ def test_the_bank_letter_is_written_by_code_even_before_the_date_is_known():
     assert "written from the case file, so it says only what was saved" in out["next"]
 
 
+def test_the_tool_shows_the_model_exactly_what_the_letter_asks_for():
+    # Without them, a live model "summarised" requests the letter doesn't make.
+    case = new_case(transaction_date=date(2026, 12, 15), gross_loss_inr=Decimal(30000),
+                    how_money_left=MoneyLeft.PAID_AFTER_DECEPTION)  # fmt: skip
+    out = run_ok(case, "draft_bank_complaint")
+    asks = out["asks"]
+    assert len(asks) == 3 and "help recover the money" in asks[-1]
+    numbered = [line.split(". ", 1)[1] for line in case.outbox[0].body.splitlines()
+                if line[:1].isdigit()]  # fmt: skip
+    assert asks == numbered
+    assert "asks: only these, as written" in out["next"]
+
+
 def test_drafting_the_same_letter_again_changes_nothing():
     case = known_case()
     first = run_ok(case, "draft_bank_complaint")
@@ -364,3 +381,23 @@ def test_propose_action_cant_write_the_bank_complaint():
     result = run(case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER)
     assert result.is_error and "kind" in result.content
     assert case.outbox == []
+
+
+def test_how_the_money_left_is_a_fixed_choice_the_model_can_save():
+    spec = {s.name: s for s in default_registry().specs()}["record_facts"]
+    field = spec.input_schema["properties"]["how_money_left"]
+    choices = field["anyOf"][0]["enum"]
+    assert field["anyOf"][0]["description"] == "How the money left the victim's account."
+    assert choices == [
+        "taken_without_victim",
+        "credentials_tricked",
+        "paid_under_threat",
+        "paid_after_deception",
+    ]
+    assert "if it isn't clear, ask" in field["description"]
+    case = known_case()
+    assert run_ok(case, "record_facts", how_money_left="paid_after_deception")["saved"] == [
+        "how_money_left"
+    ]
+    result = run(case, "record_facts", how_money_left="phishing")
+    assert result.is_error and "how_money_left" in result.content

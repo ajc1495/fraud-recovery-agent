@@ -446,6 +446,19 @@ paragraph = "addressees"
 verified_on = 2026-12-14
 
 [[card]]
+id = "rbi2017.scope"
+regime = "rbi_2017"
+title = "What the older rules cover: transactions the customer didn't authorise"
+summary = """\
+The 2017 circular sets the customer's liability for unauthorised electronic banking transactions. It doesn't define \
+"unauthorised" and says nothing about payments the customer made themselves, so our reading is that a payment the victim made \
+(after being deceived, or under threat) is not covered."""
+quote = "the criteria for determining the customer liability in these circumstances have been reviewed"
+source = "rbi_2017_circular"
+paragraph = "2"
+verified_on = 2026-12-17
+
+[[card]]
 id = "rbi2017.reporting_and_alerts"
 regime = "rbi_2017"
 title = "Alerts, 24x7 reporting and acknowledgement"

@@ -58,6 +58,21 @@ class BankOutcome(StrEnum):
     REJECTED = "rejected"
 
 
+# Whether RBI's liability rules apply depends on how the money left. The 2026 Directions cover a
+# "fraudulent EBT": one a third party makes with credentials obtained from the customer by fraud,
+# one the customer makes "under coercion or duress", and any unauthorised one (paras 4(15A),
+# 4(26B)). The 2017 circular covers only unauthorised transactions (para 2). Neither covers a
+# payment the victim chose to make because of a lie: our reading, as the texts don't mention it.
+# (The docstring is short on purpose: the model sees it in the record_facts schema.)
+class MoneyLeft(StrEnum):
+    """How the money left the victim's account."""
+
+    TAKEN_WITHOUT_VICTIM = "taken_without_victim"  # the victim neither made it nor gave a code
+    CREDENTIALS_TRICKED = "credentials_tricked"  # made by someone else with a code they gave
+    PAID_UNDER_THREAT = "paid_under_threat"  # the victim paid because of threats
+    PAID_AFTER_DECEPTION = "paid_after_deception"  # the victim chose to pay because of a lie
+
+
 # Facts that only make sense once an earlier step has happened: {field: the field it needs}.
 _NEEDS = {
     "bank_complaint_number": "reported_to_bank_on",
@@ -84,6 +99,7 @@ class CaseFacts(BaseModel):
     credit_card: bool = False
     victim_is_individual: bool | None = None  # sole proprietors count as individuals
     compensation_claimed_before: bool | None = None
+    how_money_left: MoneyLeft | None = None  # None: not known yet, so ask
     # How far the case has got. Each date is the day the step happened.
     reported_to_bank_on: date | None = None
     bank_complaint_number: str | None = Field(default=None, min_length=1, max_length=64)
@@ -177,10 +193,44 @@ def _require_2026_regime(facts: CaseFacts) -> None:
         raise ValueError("this covers transactions on or after 1 Jan 2027 (RBI 2026 rules)")
 
 
+def liability_rules_cover(facts: CaseFacts) -> bool | None:
+    """Whether RBI's customer-liability rules cover the loss; None while how_money_left is unknown.
+
+    While it's unknown, the plan assumes they do (the common case), and the case file tells the
+    model to ask before saying the bank must refund.
+    """
+    return rules_cover(facts.how_money_left, older=is_older_rules_case(facts))
+
+
+def rules_cover(how: MoneyLeft | None, older: bool | None) -> bool | None:
+    """The same, from the answer and the rules (older: None while the date is unknown)."""
+    match how:
+        case None:
+            return None
+        case MoneyLeft.TAKEN_WITHOUT_VICTIM | MoneyLeft.CREDENTIALS_TRICKED:
+            return True
+        case MoneyLeft.PAID_UNDER_THREAT:  # 2026: para 4(15A); 2017: only unauthorised ones
+            return None if older is None else not older
+        case MoneyLeft.PAID_AFTER_DECEPTION:
+            return False
+
+
+def third_party_zero_liability_may_apply(facts: CaseFacts) -> bool:
+    """Whether the zero liability for a third-party breach reported within 5 days can apply.
+
+    Para 76M (2026) is for an *unauthorised* fraudulent EBT. A payment the victim made under threat
+    is a fraudulent EBT (para 4(15A)) but one they authorised, and a code they gave away is
+    negligence (para 4(20C)), so it fits only a payment taken without them, or one we can't tell
+    yet. Seen in a live test: a "digital arrest" victim was told they'd get it all back.
+    """
+    return facts.how_money_left in (None, MoneyLeft.TAKEN_WITHOUT_VICTIM)
+
+
 def compensation_may_apply(facts: CaseFacts) -> bool:
     """Whether the hard facts leave the compensation scheme open (reporting aside)."""
     return (
         not is_older_rules_case(facts)  # the scheme starts with frauds on 1 Jan 2027
+        and liability_rules_cover(facts) is not False
         and facts.transaction_date <= COMPENSATION_LAST_FRAUD_DATE
         and facts.gross_loss_inr <= COMPENSATION_MAX_GROSS_LOSS
         and facts.victim_is_individual is not False
@@ -191,6 +241,11 @@ def compensation_may_apply(facts: CaseFacts) -> bool:
 def compute_deadlines(facts: CaseFacts) -> list[Deadline]:
     """Every legal deadline in the case that we can compute, earliest first."""
     older = is_older_rules_case(facts)
+    if liability_rules_cover(facts) is False:
+        # Without the liability rules there are no reporting windows, no RBI deadline for the
+        # bank and no reversal; the Ombudsman route (after 30 days) is still open.
+        ombudsman = ombudsman_deadline(facts)
+        return [ombudsman] if ombudsman is not None else []
     deadlines = [] if older else _reporting_deadlines(facts)
     if facts.reported_to_bank_on is not None:
         deadlines.append(
@@ -228,9 +283,13 @@ def compute_deadlines(facts: CaseFacts) -> list[Deadline]:
 def _reporting_deadlines(facts: CaseFacts) -> list[Deadline]:
     """The victim's 5-day reporting windows under the 2026 rules."""
     report_due, report_latest = victim_deadline(facts.transaction_date, REPORTING_WINDOW_DAYS)
+    zero_liability = third_party_zero_liability_may_apply(facts)
     compensation_open = compensation_may_apply(facts)
+    if not (zero_liability or compensation_open):
+        return []  # no 5-day window applies to this payment (reporting at once still helps)
 
-    bank_rules = ["rbi2026.zero_liability_third_party", "rbi2026.customer_negligence_liability"]
+    bank_rules = ["rbi2026.zero_liability_third_party"] if zero_liability else []
+    bank_rules.append("rbi2026.customer_negligence_liability")
     if compensation_open:
         bank_rules.append("rbi2026.compensation")
     deadlines = [
@@ -281,7 +340,10 @@ def ombudsman_deadline(facts: CaseFacts) -> Deadline | None:
     reported = facts.reported_to_bank_on
     if reported is None or facts.bank_outcome is BankOutcome.FULL_REFUND:
         return None
-    wait = max(OMBUDSMAN_MIN_WAIT_DAYS, resolution_days(facts))
+    covered = liability_rules_cover(facts) is not False
+    wait = (
+        max(OMBUDSMAN_MIN_WAIT_DAYS, resolution_days(facts)) if covered else OMBUDSMAN_MIN_WAIT_DAYS
+    )
     bank_time_ends_early = reported + timedelta(days=wait - 1)
     bank_time_ends_late = bank_deadline(reported, wait)
 
@@ -304,8 +366,8 @@ def ombudsman_deadline(facts: CaseFacts) -> Deadline | None:
             "rbios2026.approach_bank_first",
             "rbios2026.when_to_file",
             "rbios2026.filing_window",
-            _resolution_rule(facts),
-        ),
+        )
+        + ((_resolution_rule(facts),) if covered else ()),
     )
 
 
@@ -334,6 +396,11 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
         blockers.append("only individuals (including sole proprietors) can claim")
     elif facts.victim_is_individual is None:
         open_points.append("confirm the victim is an individual or a sole proprietor")
+    if liability_rules_cover(facts) is False:
+        blockers.append(
+            "the scheme is for fraudulent electronic banking transactions, and a payment the "
+            "victim chose to make after being deceived likely isn't one"
+        )
     if facts.compensation_claimed_before is True:
         blockers.append("compensation can be claimed only once in a lifetime")
     elif facts.compensation_claimed_before is None:

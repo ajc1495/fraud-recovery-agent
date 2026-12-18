@@ -23,7 +23,9 @@ from fraud_recovery.deadlines import (
     RESOLUTION_DAYS_CROSS_BORDER,
     RESOLUTION_DAYS_DOMESTIC,
     RESOLUTION_DAYS_OLDER_RULES,
+    MoneyLeft,
     format_day,
+    rules_cover,
 )
 from fraud_recovery.planner import format_inr
 from fraud_recovery.regime import Regime, regime_for
@@ -65,8 +67,7 @@ def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
             f"on {format_day(ncrp_on)}."
         )
 
-    regime = regime_for(when) if when else None
-    intro, requests = _rules_part(regime, cross_border=bool(known.get("cross_border")))
+    intro, requests = _opening(known)
     paragraphs = [
         "To: [your bank's name]",
         "Dear Sir or Madam,",
@@ -79,8 +80,50 @@ def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
     return subject, "\n\n".join(paragraphs)
 
 
-def _rules_part(regime: Regime | None, cross_border: bool) -> tuple[str, list[str]]:
+def bank_complaint_requests(known: Mapping[str, Any]) -> list[str]:
+    """What the letter asks the bank for: the tool shows these to the model, so it can tell the
+    victim without guessing (it can't see the letter itself)."""
+    return _opening(known)[1]
+
+
+def _opening(known: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """The opening paragraph and the numbered requests, for the rules that apply to this case."""
+    when: date | None = known.get("transaction_date")
+    regime = regime_for(when) if when else None
+    how: MoneyLeft | None = known.get("how_money_left")
+    covered = rules_cover(how, None if regime is None else regime is Regime.RBI_2017)
+    intro, requests = _rules_part(regime, bool(known.get("cross_border")), covered is not False)
+    if how is not None:
+        intro += " " + _HOW[how]
+    return intro, requests
+
+
+# What the victim said about how the money left, in their words for the letter. Each sentence
+# says exactly what the answer means, and nothing more (no "I never shared an OTP").
+_HOW = {
+    MoneyLeft.TAKEN_WITHOUT_VICTIM: "I did not make or authorise this transaction.",
+    MoneyLeft.CREDENTIALS_TRICKED: (
+        "It was made by someone else, using details obtained from me by fraud."
+    ),
+    MoneyLeft.PAID_UNDER_THREAT: "I made this payment myself, under threat from a third party.",
+    MoneyLeft.PAID_AFTER_DECEPTION: (
+        "I made this payment myself after being deceived by a fraudster."
+    ),
+}
+
+
+def _rules_part(regime: Regime | None, cross_border: bool, covered: bool) -> tuple[str, list[str]]:
     """The opening sentence and the numbered requests, each citing the rule it relies on."""
+    if not covered:  # a payment the victim made: ask for help, claim no right to a refund
+        return (
+            "I am writing to report a fraud on my account.",
+            [
+                "Stop any further fraudulent transactions on my account at once.",
+                "Acknowledge this complaint with a complaint number and the date and time you "
+                "received it.",
+                "Tell me in writing what you can do to help recover the money, and your decision.",
+            ],
+        )
     if regime is None:  # no date yet: we don't know which rules apply, so cite none
         return (
             "I am writing to report a fraudulent electronic banking transaction on my account.",

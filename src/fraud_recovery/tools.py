@@ -26,7 +26,7 @@ from fraud_recovery.case import Case, FactsRejected, FactsUpdate
 from fraud_recovery.case_file import rules_label
 from fraud_recovery.contacts import Contact, load_contact_book
 from fraud_recovery.deadlines import CaseFacts, compensation_eligibility, is_older_rules_case
-from fraud_recovery.letters import bank_complaint
+from fraud_recovery.letters import bank_complaint, bank_complaint_requests
 from fraud_recovery.llm import ToolCall, ToolResult, ToolSpec
 from fraud_recovery.outbox import (
     Draft,
@@ -224,10 +224,12 @@ def draft_bank_complaint(case: Case, args: NoArgs) -> dict[str, object]:
         out = {"id": proposal.id, "status": proposal.status}
         if superseded:
             out["replaces"] = superseded
+    out["asks"] = bank_complaint_requests(case.known)
     out["blanks"] = blanks(f"{subject}\n{body}")
     out["next"] = (
         "The app shows the victim this letter to approve. It was written from the case file, so "
-        "it says only what was saved. Tell them in a sentence what it asks the bank for, and that "
+        "it says only what was saved. Tell them in a sentence what it asks the bank for (asks: "
+        "only these, as written), and that "
         "they fill in the blanks in their email app (the app doesn't collect their name or "
         "account number). It has no address: they send it to the complaint email or form on "
         "their bank's official website or app. It is the written record: reporting on the bank's "
@@ -296,15 +298,17 @@ def check_compensation(case: Case, args: NoArgs) -> dict[str, object]:
 
 COMPENSATION_CONDITION = (
     "the bank finds the loss was due to the victim's negligence (for example, an OTP or PIN was "
-    "shared). A victim who wasn't negligent has zero liability instead and gets the full amount "
-    "back: always if the bank was at fault, and for a third-party fraud if it was reported to the "
-    "bank within 5 calendar days. Once the bank receives the compensation application form, the "
-    "bank has 5 calendar days to pay."
+    "shared). Instead, the victim gets the full amount back (zero liability) if the bank was at "
+    "fault, whenever it was reported; or if a payment they didn't authorise was due to a "
+    "third-party breach (a failure that was neither the bank's nor theirs, such as a UPI app's or "
+    "telecom provider's) and they reported it to the bank within 5 calendar days. Once the bank "
+    "receives the compensation application form, the bank has 5 calendar days to pay."
 )
 _LIABILITY_RULES = (
     "rbi2026.customer_negligence_liability",
     "rbi2026.zero_liability_bank_negligence",
     "rbi2026.zero_liability_third_party",
+    "rbi2026.third_party_breach",
 )
 
 

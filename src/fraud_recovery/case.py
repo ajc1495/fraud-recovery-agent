@@ -20,7 +20,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from fraud_recovery.deadlines import BankOutcome, CaseFacts
+from fraud_recovery.deadlines import BankOutcome, CaseFacts, MoneyLeft
 from fraud_recovery.outbox import Proposal
 from fraud_recovery.regime import Regime, regime_for
 
@@ -59,6 +59,18 @@ class FactsUpdate(BaseModel):
     compensation_claimed_before: bool | None = Field(
         default=None,
         description="True if the victim has claimed RBI's fraud compensation before (any bank)",
+    )
+    how_money_left: MoneyLeft | None = Field(
+        default=None,
+        description=(
+            "How the money left, only from what the victim said; if it isn't clear, ask. "
+            "taken_without_victim: someone else made the payment and the victim gave nobody a "
+            "code, PIN or password (hacked account, cloned card, SIM swap). credentials_tricked: "
+            "someone else made it with a code, PIN or password the victim was tricked into "
+            "giving. paid_under_threat: the victim made the payment because of threats (for "
+            "example a fake police 'digital arrest'). paid_after_deception: the victim chose to "
+            "pay because of a lie (a fake investment, job, sale or refund)."
+        ),
     )
     reported_to_bank_on: date | None = Field(
         default=None, description="Date the fraud was reported to the bank"
