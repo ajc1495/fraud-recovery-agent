@@ -217,13 +217,13 @@ Only code moves a case between stages, and only along allowed edges.
 | **Scheduler** | Daily: when a deadline arrives (the bank's time running out, the Ombudsman window opening or closing, a compensation payment due), it **wakes the agent** for that case. The agent re-plans, prepares the next step as a proposed action and notifies the victim (web push or email). Plain reminders for the victim's own deadlines | Code (+ LLM on wake-up) |
 | **Case store** ✅ (v0: SQLite) | The **database is the memory**, not the chat history. Each turn rebuilds a compact context (the case file) from the case record. One transaction per turn saves the facts, the new messages and the timeline together; model calls are logged as they happen, failures included | SQLite → Postgres |
 | **Bank policy search (RAG)** | RBI's rules defer to "the bank's policy" in places (e.g. liability after 5 days, 76M; resolution time, 76Q), and every bank must publish its customer-protection policy (76A). We collect these policies and run **hybrid search** (keywords + embeddings, computed locally for free) so the agent can quote *the victim's own bank's* policy, with a citation | Code (retrieval) + LLM (reading) |
-| **MCP server** | Publishes the deterministic tools (deadlines, compensation check, rule cards, official contacts) over the Model Context Protocol, so **any** MCP-capable AI assistant can give correct RBI deadlines. Our own agent keeps calling the same functions in-process | Code |
+| **MCP server** ✅ (v0) | Publishes the deterministic core over the Model Context Protocol, so **any** MCP-capable assistant (Claude Desktop, Claude Code, another agent) can give correct RBI deadlines ([`mcp_server.py`](../src/fraud_recovery/mcp_server.py)). Five **read-only** tools: `plan_case` (the dated checklist, or the urgent steps while the date or amount is missing), `check_compensation`, `search_rules`, `get_official_contacts`, `draft_bank_complaint`; resources for the rule cards and the official contacts. **Stateless:** the facts come with every call, go through the same checks as `record_facts`, and nothing is stored, so there are no drafts, no outbox and nothing that sends; the approval gate stays in our app. Each tool is a thin wrapper over the agent's own tool, and parity tests check that both give exactly the same answer. Texts that name the agent's own tools (`record_facts`) are replaced for MCP clients, and a test checks no such name gets through. Transport: stdio for local clients; streamable HTTP can come with deployment (M5). Built on the official MCP Python SDK (a protocol library, not an agent framework). Our own agent keeps calling the same functions in-process | Code |
 
 ✅ = built (M1, and the first parts of M2).
 
 **Tools the agent can call.** Built: `get_case`, `record_facts`, `get_action_plan`, `check_compensation`, `search_rules`,
-`get_official_contacts`. Still to come: `extract_from_evidence`, `draft_document`, `build_evidence_pack`, `propose_action`,
-`schedule_follow_up`, `mark_action_done`, `analyze_bank_reply`.
+`get_official_contacts`, `draft_bank_complaint`, `propose_action`. Still to come: `extract_from_evidence`, `draft_document`,
+`build_evidence_pack`, `schedule_follow_up`, `mark_action_done`, `analyze_bank_reply`.
 There is deliberately **no** `send` tool: sending happens only through the approval gate. Each tool is a typed function with a Pydantic
 schema that never raises: errors come back as readable results the model can act on.
 
@@ -311,7 +311,8 @@ schema that never raises: errors come back as readable results the model can act
 Python 3.12 · Pydantic v2 · httpx · FastAPI · SQLite in development, Postgres in production · pytest · ruff · GitHub Actions ·
 a **model-agnostic LLM interface** (fake model in tests; free Groq/Gemini tiers during development, with synthetic data only;
 **Claude Haiku 5.5** through the official `anthropic` SDK for the live app and the final evaluation), with **our own hand-built agent
-loop** (no agent framework, so every part can be explained) · Docker · a small cloud host.
+loop** (no agent framework, so every part can be explained) · the official **MCP Python SDK** (`mcp`, 2.x) for the MCP server ·
+Docker · a small cloud host.
 Retrieval starts simple, with tags plus keyword search over rule cards; embeddings are added where evaluation shows we need them.
 A small PDF library for the evidence pack (chosen in M3).
 
@@ -372,3 +373,5 @@ from day one, and a monthly spend cap in code refuses to run past it.
 4. **Deadlines are resolved in the victim's favour** when the counting is ambiguous (section 4).
 5. **Rule cards are data** (TOML, validated on load), each tied to its source and the date it was checked; not reviewed by a lawyer.
 6. **No agent framework in the product:** the loop is hand-built so every part can be explained. A framework port is only an optional comparison.
+7. **The MCP server is stateless and read-only:** facts in, plan out, nothing stored and nothing sent. Anything that keeps a case or
+   sends a message stays in our app, behind the approval gate.

@@ -64,6 +64,17 @@ runs on a scripted fake model.
   payment under threat is a fraud under the 2026 rules but doesn't get the 5-day zero liability.
 - **Urgent steps first, always**: even before the date is known, the agent tells the victim to report to the bank and
   block, and to report on 1930, before asking anything.
+- **A fraud over several days**: the deadlines count from the first payment, so the victim is never told they have more
+  time than they do; payments on both sides of 1 January 2027 get the older rules for the earlier ones and are told
+  which later ones the 2026 rules cover; the letter lists every payment.
+- **Safety gates** ([`safety.py`](src/fraud_recovery/safety.py)): OTPs, PINs, CVVs, passwords and card numbers are removed
+  from the victim's message before it is saved, logged or shown to the model, and the victim is told not to share them.
+  Every reply is checked before the victim sees it: a phone number, link or email that isn't on the verified list, or a
+  request for a secret, is blocked, the model gets one chance to fix it, and otherwise code replies safely. Drafts get the
+  same check. These are deterministic checks with tests, not a model's judgement.
+- **MCP server** ([`mcp_server.py`](src/fraud_recovery/mcp_server.py)): the deterministic core as tools any MCP client can
+  use (Claude Desktop, Claude Code, another agent): the dated checklist, the compensation check, rule search, official
+  contacts and the bank complaint letter. It is read-only and keeps nothing: the facts come with each call (see below).
 - **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
 
 ## How it works (planned)
@@ -151,3 +162,31 @@ never to the model:
 
 Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about
 100 requests a day; switch with `--model openai/gpt-oss-20b` or `--model qwen/qwen3.8-27b` when one runs out.
+
+### Use it from Claude Desktop, Claude Code or any MCP client
+
+The install above also gives a `fraud-recovery-mcp` command, which runs the MCP server over stdio. It needs no API key
+and calls no model: the client's own model asks the questions, and this server gives the dates, rules, contacts and the
+letter.
+
+Claude Code:
+
+```powershell
+claude mcp add fraud-recovery -- <path to the repo>\.venv\Scripts\fraud-recovery-mcp.exe
+```
+
+Claude Desktop: add this to `claude_desktop_config.json` (Settings, Developer, Edit Config), then restart it:
+
+```json
+{
+  "mcpServers": {
+    "fraud-recovery": {
+      "command": "<path to the repo>\\.venv\\Scripts\\fraud-recovery-mcp.exe"
+    }
+  }
+}
+```
+
+On Linux or macOS the command is `<path to the repo>/.venv/bin/fraud-recovery-mcp`. Then ask, for example: *"Someone
+took ₹40,000 from my account through UPI on 15 December 2026. What do I do?"* The tools take an optional `today`, so to
+try the rules for frauds from 1 January 2027 now, say which day to treat as today ("pretend today is 4 January 2027").
