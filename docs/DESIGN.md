@@ -130,6 +130,19 @@ still to be checked against the scheme's own clauses):
 must meet show the stricter, earlier date as `due` (and keep the later one as `latest_possible`); deadlines the **bank** must meet use
 the later date. So the victim is never told they're on time when they might not be, and never escalates before the bank's time is up.
 
+**A fraud over several days** keeps two dates: the first payment and the last. RBI counts the 5 days "from the date of its
+occurrence", for each transaction (76M); for compensation, the text says the same in the singular for "the fraudulent EBT(s)"
+(76T(1)(b)), so a bank may count a claim from the first payment. The ₹50,000 limit is per complaint ("a complaint involving gross loss
+… on account of fraudulent EBT(s)"), so it applies to the total. So:
+- **"Report by" dates and the rule set count from the first payment**, the safe choice: never a date after a real deadline.
+- **A window is "missed" only once the last payment's has closed.** In between, the plan says "report today": later payments may still
+  be inside their own 5 days, and compensation becomes "possible", never "eligible", with the amount given as a most.
+- **A fraud that began before 1 Jan 2027 and went on after it** has payments under both rule sets (para 3(2) goes by each transaction's
+  date). The plan follows the older rules and says the later payments fall under the 2026 rules; the letter asks the bank to apply them.
+  The Ombudsman window opens after the longer of the two bank times and its "file by" date counts from the shorter one.
+
+We don't record each payment (more precise, but heavy to collect in a chat); M3's evidence extraction may add that.
+
 **Design consequence:** the rules are **versioned data selected by the transaction date**, not text the LLM remembers.
 
 ## 5. Architecture
@@ -319,9 +332,8 @@ from day one, and a monthly spend cap in code refuses to run past it.
 
 - **Legal accuracy:** mitigated by verified rule cards, citations everywhere, and "not legal advice". Open questions: whether RBI or the
   Ombudsman read coercion and deceived payments as we do (see "How the money left" in section 4), the exact clauses of the Ombudsman Scheme 2026 (so far checked against RBI's FAQs), the frozen-funds release process, and the "effective date" that 76U counts the compensation scheme's year from.
-- **A fraud over several days:** a case records one transaction date, the first, so every window is counted from it. That is safe for
-  "report by" dates, but a later payment may still be inside its own 5-day window when the first is not. Recording each payment is an
-  open design question.
+- **A fraud over several days:** decided (two dates; see section 4). Still open: how a bank counts a compensation claim's 5 days for a
+  fraud made of several payments, which the text leaves unclear (we say "possible, the bank may count from the first").
 - **High stakes for distressed users:** urgent steps come first, with clear language and no false hope.
 - **RBI's own chatbot may overlap at the ombudsman stage:** our value is the whole journey, especially the first 5 days.
 - **Rules change:** versioned rule cards with effective dates make updates cheap.

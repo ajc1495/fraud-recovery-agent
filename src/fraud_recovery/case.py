@@ -39,6 +39,13 @@ class FactsUpdate(BaseModel):
         default=None,
         description="Date in India (YYYY-MM-DD) of the first fraudulent transaction",
     )
+    last_transaction_date: date | None = Field(
+        default=None,
+        description=(
+            "Date in India (YYYY-MM-DD) of the last fraudulent transaction, only if money was "
+            "taken on more than one day"
+        ),
+    )
     gross_loss_inr: Rupees | None = Field(
         default=None, gt=0, description="Total amount taken by the fraud, in rupees"
     )

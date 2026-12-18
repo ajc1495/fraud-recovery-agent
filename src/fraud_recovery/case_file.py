@@ -21,7 +21,7 @@ from fraud_recovery.deadlines import CaseFacts, MoneyLeft, format_day, rules_cov
 from fraud_recovery.letters import bank_complaint
 from fraud_recovery.outbox import DraftKind, OutboxStatus
 from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions, urgent_actions
-from fraud_recovery.regime import Regime
+from fraud_recovery.regime import Regime, crosses_rule_change
 from fraud_recovery.rules import load_rule_book
 
 HEADER = (
@@ -60,6 +60,8 @@ def render_case_file(case: Case) -> str:
     if missing := case.missing():
         lines.append("Still needed before there is a plan: " + ", ".join(missing) + ".")
     if label := rules_label(case.regime):
+        if _crosses_rule_change(case):
+            label += "; payments from 1 Jan 2027 on fall under the RBI 2026 rules instead"
         lines.append(f"Rules that apply: {label}.")
     lines += _coverage_lines(case)
     lines += _outbox_lines(case)
@@ -101,12 +103,19 @@ def _coverage_lines(case: Case) -> list[str]:
     older = None if case.regime is None else case.regime is Regime.RBI_2017
     if rules_cover(how, older) is False:
         why = "the victim made it themselves"
+        later = ""
         if older and how is MoneyLeft.PAID_UNDER_THREAT:
             why += ", and the older rules cover only payments the customer didn't authorise"
+            if _crosses_rule_change(case):
+                later = (
+                    " Payments from 1 Jan 2027 on fall under the RBI 2026 rules, which do count a "
+                    "payment made under threat as a fraud: the plan says to ask the bank to apply "
+                    "them."
+                )
         return [
             f"RBI's liability rules likely don't cover this payment: {why}. {_TELL_ONCE} Never "
             "say the bank must refund it or that compensation applies; reporting fast is what "
-            "still helps."
+            f"still helps.{later}"
         ]
     if how is MoneyLeft.PAID_UNDER_THREAT and older is False:
         return [
@@ -116,6 +125,11 @@ def _coverage_lines(case: Case) -> list[str]:
             "the full amount back."
         ]
     return []
+
+
+def _crosses_rule_change(case: Case) -> bool:
+    first = case.known.get("transaction_date")
+    return first is not None and crosses_rule_change(first, case.known.get("last_transaction_date"))
 
 
 # Seen live: told only what not to say, the model said nothing, leaving the victim expecting a

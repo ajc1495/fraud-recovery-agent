@@ -37,3 +37,9 @@ def regime_for(transaction_date: date) -> Regime:
     if transaction_date >= AMENDMENT_EFFECTIVE_DATE:
         return Regime.RBI_2026
     return Regime.RBI_2017
+
+
+def crosses_rule_change(first: date, last: date | None) -> bool:
+    """True for a fraud that began before 1 Jan 2027 and went on after it: its payments fall under
+    both rule sets (para 3(2) goes by each transaction's date)."""
+    return last is not None and regime_for(first) is not regime_for(last)
