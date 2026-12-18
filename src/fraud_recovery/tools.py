@@ -37,7 +37,7 @@ from fraud_recovery.outbox import (
     blanks,
     propose,
 )
-from fraud_recovery.planner import format_inr, plan_actions
+from fraud_recovery.planner import Action, format_inr, plan_actions
 from fraud_recovery.rules import load_rule_book
 from fraud_recovery.safety import check_draft
 
@@ -249,27 +249,27 @@ def draft_bank_complaint(case: Case, args: NoArgs) -> dict[str, object]:
 
 def get_action_plan(case: Case, args: NoArgs) -> dict[str, object]:
     facts = _require_facts(case)
+    actions = [action_json(action) for action in plan_actions(facts, case.today)]
+    return {"today": case.today, "rules": rules_label(case.regime), "actions": actions}
+
+
+def action_json(action: Action) -> dict[str, object]:
+    """One checklist step for a tool result, with its citations and contacts spelled out."""
     rules = load_rule_book()
     contacts = load_contact_book()
-    actions = []
-    for action in plan_actions(facts, case.today):
-        actions.append(
-            {
-                "step": action.kind,
-                "status": action.status,
-                "title": action.title,
-                "detail": action.detail,
-                "due": action.due,
-                "latest_possible": action.latest_possible,
-                "available_from": action.available_from,
-                "citations": [
-                    {"rule_id": rule_id, "citation": rules.citation(rule_id)}
-                    for rule_id in action.rule_ids
-                ],
-                "contacts": [_contact(contacts.contact(cid)) for cid in action.contact_ids],
-            }
-        )
-    return {"today": case.today, "rules": rules_label(case.regime), "actions": actions}
+    return {
+        "step": action.kind,
+        "status": action.status,
+        "title": action.title,
+        "detail": action.detail,
+        "due": action.due,
+        "latest_possible": action.latest_possible,
+        "available_from": action.available_from,
+        "citations": [
+            {"rule_id": rule_id, "citation": rules.citation(rule_id)} for rule_id in action.rule_ids
+        ],
+        "contacts": [_contact(contacts.contact(cid)) for cid in action.contact_ids],
+    }
 
 
 def check_compensation(case: Case, args: NoArgs) -> dict[str, object]:
