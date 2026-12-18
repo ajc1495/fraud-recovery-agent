@@ -26,6 +26,7 @@ Every tool call is recorded (name, arguments, error or not) for the tool-call ac
 """
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -46,6 +47,8 @@ from fraud_recovery.llm import (
 )
 from fraud_recovery.prompts import system_prompt
 from fraud_recovery.tools import ToolRegistry
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,11 @@ class Agent:
                 error=error,
             )
 
+        def model_failed(step: int, error: str) -> TurnResult:
+            reply = _fallback_reply("Sorry, something went wrong on my side.")
+            messages.append(AssistantMessage(text=reply))
+            return finish(reply, "llm_error", step, error)
+
         for step in range(1, self.config.max_steps + 1):
             # Rebuilt for every call: the case file in it shows what the last tools changed.
             request = LLMRequest(
@@ -126,10 +134,14 @@ class Agent:
                     self.llm.complete(request), timeout=self.config.llm_timeout_s
                 )
             except (LLMError, TimeoutError) as exc:
-                error = str(exc) or f"no answer within {self.config.llm_timeout_s:g} s"
-                reply = _fallback_reply("Sorry, something went wrong on my side.")
-                messages.append(AssistantMessage(text=reply))
-                return finish(reply, "llm_error", step, error)
+                return model_failed(
+                    step, str(exc) or f"no answer within {self.config.llm_timeout_s:g} s"
+                )
+            except Exception as exc:
+                # A bug in an adapter, not an expected failure. Log it in full for us; the
+                # victim still gets the safe reply, never a crash in the middle of a turn.
+                log.exception("unexpected error from the model call")
+                return model_failed(step, f"unexpected {type(exc).__name__}")
 
             usage += response.usage
             message = response.message

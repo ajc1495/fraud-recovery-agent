@@ -111,3 +111,21 @@ def test_a_card_fraud_asks_only_for_the_last_four_digits():
     assert "Card: [last 4 digits of your card]" in body
     assert "Account number" not in body
     assert "Transaction reference: [reference, from your card statement or app]" in body
+
+
+@pytest.mark.parametrize(("when", "para"), [(OLD, "5"), (NEW, "76J")])
+def test_every_letter_first_asks_to_stop_further_fraudulent_transactions(when, para):
+    _, body = letter(transaction_date=when, gross_loss_inr=Decimal(40000))
+    assert (
+        f"1. Stop any further fraudulent transactions on my account at once (para {para})." in body
+    )
+
+
+def test_a_credit_card_fraud_asks_for_the_5_day_provisional_credit():
+    _, card = letter(transaction_date=NEW, gross_loss_inr=Decimal(40000), credit_card=True)
+    assert (
+        "Give me a shadow (provisional) reversal of the amount on my card within 5 calendar days "
+        "of receiving this complaint (para 76R)." in card
+    )
+    _, account = letter(transaction_date=NEW, gross_loss_inr=Decimal(40000))
+    assert "shadow" not in account

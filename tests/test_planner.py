@@ -392,3 +392,12 @@ def test_urgent_steps_already_done_are_left_out():
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    ("amount", "text"),
+    [("48765.999", "₹48,766"), ("0.995", "₹1"), ("100.005", "₹100.01"), ("24999.35", "₹24,999.35")],
+)
+def test_format_inr_rounds_to_the_paisa_first(amount, text):
+    # Unrounded, 48765.999 came out as "₹48,7651.00" and 0.995 as "₹01.00".
+    assert format_inr(Decimal(amount)) == text

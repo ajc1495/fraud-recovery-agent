@@ -27,9 +27,9 @@ Rule references (paragraph numbers) point to cards in `data/rule_cards.toml`.
 from datetime import date, timedelta
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from fraud_recovery.regime import Regime, regime_for
 
@@ -44,6 +44,11 @@ COMPENSATION_MAX_GROSS_LOSS = Decimal(50_000)  # 76T(1)
 COMPENSATION_SHARE = Decimal("0.85")  # 76T(1)
 COMPENSATION_CAP = Decimal(25_000)  # 76T(1)
 COMPENSATION_LAST_FRAUD_DATE = date(2027, 12, 31)  # 76U: up to one year from 1 Jan 2027
+# 76U counts that year from "the effective date of these Directions", a date the text never
+# states. Our reading is 1 Jan 2027, when they start to apply (para 3(2)). Counted from the date
+# of issue (24 Jun 2026) instead, the scheme would cover frauds only up to 23 Jun 2027, so later
+# frauds get "ask the bank", never a confident "eligible".
+COMPENSATION_SURELY_COVERS_UNTIL = date(2027, 6, 23)
 
 # RBI Ombudsman Scheme, 2026 (rule cards rbios2026.when_to_file and rbios2026.filing_window)
 OMBUDSMAN_MIN_WAIT_DAYS = 30  # or the RBI timeline for the complaint, whichever is longer
@@ -73,6 +78,24 @@ class MoneyLeft(StrEnum):
     PAID_AFTER_DECEPTION = "paid_after_deception"  # the victim chose to pay because of a lie
 
 
+# Amounts in rupees, to the paisa. The cap (just under ₹1,000 crore) only stops absurd values: a
+# model once could save ₹1e30, which went straight into the letter the victim sends.
+Rupees = Annotated[Decimal, Field(max_digits=12, decimal_places=2)]
+
+
+def _one_line(text: str) -> str:
+    """Text that goes into a letter as written, such as a complaint number: one printable line."""
+    text = text.strip()
+    if not text:
+        raise ValueError("can't be blank")
+    if not text.isprintable():  # line breaks, tabs and control characters
+        raise ValueError("must be one line, without line breaks")
+    return text
+
+
+ComplaintNumber = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_one_line)]
+
+
 # Facts that only make sense once an earlier step has happened: {field: the field it needs}.
 _NEEDS = {
     "bank_complaint_number": "reported_to_bank_on",
@@ -93,8 +116,8 @@ class CaseFacts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     transaction_date: date = Field(description="IST date of the earliest fraudulent transaction")
-    gross_loss_inr: Decimal = Field(gt=0)
-    recovered_inr: Decimal = Field(default=Decimal(0), ge=0)
+    gross_loss_inr: Rupees = Field(gt=0)
+    recovered_inr: Rupees = Field(default=Decimal(0), ge=0)
     cross_border: bool = False
     credit_card: bool = False
     victim_is_individual: bool | None = None  # sole proprietors count as individuals
@@ -102,7 +125,7 @@ class CaseFacts(BaseModel):
     how_money_left: MoneyLeft | None = None  # None: not known yet, so ask
     # How far the case has got. Each date is the day the step happened.
     reported_to_bank_on: date | None = None
-    bank_complaint_number: str | None = Field(default=None, min_length=1, max_length=64)
+    bank_complaint_number: ComplaintNumber | None = None
     reported_to_ncrp_on: date | None = None  # cybercrime.gov.in or the 1930 helpline
     compensation_applied_on: date | None = None
     compensation_received_on: date | None = None
@@ -390,6 +413,11 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
 
     if facts.transaction_date > COMPENSATION_LAST_FRAUD_DATE:
         blockers.append("the scheme covers frauds up to one year from 1 Jan 2027")
+    elif facts.transaction_date > COMPENSATION_SURELY_COVERS_UNTIL:
+        open_points.append(
+            "ask the bank whether the scheme still covers a fraud on this date: RBI counts its "
+            "one year from an effective date the rules don't state"
+        )
     if facts.gross_loss_inr > COMPENSATION_MAX_GROSS_LOSS:
         blockers.append("the gross loss is more than ₹50,000")
     if facts.victim_is_individual is False:

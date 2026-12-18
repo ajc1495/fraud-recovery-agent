@@ -239,3 +239,18 @@ def test_other_errors_are_not_retried_and_never_show_the_key():
 def test_backoff_grows_with_jitter():
     for attempt, base in enumerate([1, 2, 4, 8]):
         assert base <= backoff(attempt) <= base + 0.5
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"choices": [{"message": {"tool_calls": [
+            {"id": "", "function": {"name": "get_case", "arguments": "{}"}}]}}]},
+        {"choices": [{"message": {"content": "hi"}}], "usage": {"prompt_tokens": None}},
+        {"choices": [{"message": {"content": [{"type": "text", "text": "hi"}]}}]},
+    ],
+)  # fmt: skip
+def test_a_malformed_reply_is_an_llm_error_not_a_crash(data):
+    # These used to raise Pydantic's ValidationError, which the agent loop didn't catch.
+    with pytest.raises(LLMError, match="unexpected response"):
+        from_openai_response(data, "m")

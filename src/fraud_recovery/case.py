@@ -15,12 +15,11 @@ database, not the chat history, is the agent's memory.
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from fraud_recovery.deadlines import BankOutcome, CaseFacts, MoneyLeft
+from fraud_recovery.deadlines import BankOutcome, CaseFacts, ComplaintNumber, MoneyLeft, Rupees
 from fraud_recovery.outbox import Proposal
 from fraud_recovery.regime import Regime, regime_for
 
@@ -40,10 +39,10 @@ class FactsUpdate(BaseModel):
         default=None,
         description="Date in India (YYYY-MM-DD) of the first fraudulent transaction",
     )
-    gross_loss_inr: Decimal | None = Field(
+    gross_loss_inr: Rupees | None = Field(
         default=None, gt=0, description="Total amount taken by the fraud, in rupees"
     )
-    recovered_inr: Decimal | None = Field(
+    recovered_inr: Rupees | None = Field(
         default=None, ge=0, description="Amount already returned to the victim, in rupees"
     )
     cross_border: bool | None = Field(
@@ -75,11 +74,8 @@ class FactsUpdate(BaseModel):
     reported_to_bank_on: date | None = Field(
         default=None, description="Date the fraud was reported to the bank"
     )
-    bank_complaint_number: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=64,
-        description="The complaint or reference number the bank gave",
+    bank_complaint_number: ComplaintNumber | None = Field(
+        default=None, description="The complaint or reference number the bank gave"
     )
     reported_to_ncrp_on: date | None = Field(
         default=None,

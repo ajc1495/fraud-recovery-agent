@@ -166,6 +166,10 @@ def blanks(text: str) -> list[str]:
 
 
 def mailto_link(proposal: Proposal) -> str:
-    """A link that opens the victim's email app with the draft filled in. Nothing is sent."""
+    """A link that opens the victim's email app with the draft filled in. Nothing is sent.
+
+    Line breaks in the body go as CRLF, as the mailto standard requires (RFC 6068, section 5).
+    """
     to = quote(proposal.to_address or "", safe="@")
-    return f"mailto:{to}?subject={quote(proposal.subject)}&body={quote(proposal.body)}"
+    body = proposal.body.replace("\r\n", "\n").replace("\n", "\r\n")
+    return f"mailto:{to}?subject={quote(proposal.subject)}&body={quote(body)}"
