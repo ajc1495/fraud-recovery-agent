@@ -277,6 +277,9 @@ class CaseStore:
                 {
                     "stopped": result.stopped,
                     "error": result.error,
+                    "masked": list(result.masked),
+                    "blocked": list(result.blocked),
+                    "ungrounded": list(result.ungrounded),
                     "model_calls": result.model_calls,
                     "tools": [r.name for r in result.tool_calls],
                     "tool_errors": [r.name for r in result.tool_calls if r.is_error],

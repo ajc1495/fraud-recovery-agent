@@ -244,6 +244,24 @@ schema that never raises: errors come back as readable results the model can act
    The output gate blocks any reply asking for them. Both are deterministic checks, plus tests.
 2. **No recovery scams through us.** Victims are prime targets for fake "recovery agents". The agent may only show phone numbers,
    emails and links from the **verified allowlist**; the output gate blocks any other number or URL. It warns users about recovery scams.
+
+   **v0, built in M2 (`safety.py`):**
+   - *Input gate*, before the victim's message is saved, logged or sent to a model: a number of 3 to 8 digits next to OTP, PIN, MPIN,
+     CVV or a "verification/security code" (either order, with a few joining words: "the OTP that I shared was …"); any token with a
+     digit after "password"; and 13 to 19 digits that pass the Luhn check, written together or in card groups (the last 4 are kept).
+     Never masked: amounts (₹, Rs, "rupees" next to them), dates, 12-digit UTRs, complaint numbers, postal "pin codes", IFSC codes.
+     On a mask, the reply starts with a fixed notice written by code. A bare number without a keyword isn't masked: it can't be told
+     from an amount.
+   - *Output gate*, on the model's final reply: emails, links and bare domains must match the allowlist exactly (look-alikes such as
+     `cybercrime.gov.in.example.com` fail); phone numbers are caught by shape (mobiles, 1800/1860 toll-free, landlines) and after words
+     like "call" or "dial", so even "call 112" is refused; a sentence asking for an OTP, PIN, CVV, password or card number is refused
+     unless it warns ("never", "don't") or asks about the past ("did you share…"). A refused reply gets **one retry** with the reason;
+     the refused text and the reason go to the model for that call only, never into the saved conversation. A second refusal ends the
+     turn with a safe reply written by code (with 1930).
+   - *Drafts* (`propose_action`): the same checks, plus no secret values.
+   - *Grounding*: amounts and dates in a reply that appear nowhere in the case file or the conversation are logged per turn, not yet
+     blocked (point 5).
+   - All patterns run in linear time (a test feeds 20,000-character inputs), so a long paste can't stall a turn.
 3. **Prompt injection.** Scam messages and screenshots are attacker-written text. They go only to a **quarantined extractor** that has
    **no tools** and must output a strict schema. The main agent sees validated fields, never the raw scam text as instructions
    (the "dual LLM" pattern).
