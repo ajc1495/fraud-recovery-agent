@@ -1,0 +1,303 @@
+"""Running scenarios through the real agent, and reporting the results.
+
+Each scenario gets a fresh case and the same agent the chat uses (same tools, same safety
+gates, same prompt), with "today" fixed to the scenario's day. The victim's messages go in one
+turn at a time. Every model call is logged through `LoggedLLM`, so tokens, cost and latency are
+measured, not estimated.
+
+A turn that ends because the model couldn't be reached (a rate limit, a timeout) makes the
+scenario an **error**, not a failure: it says nothing about the agent, so it is left out of the
+pass rates and can simply be run again.
+"""
+
+import asyncio
+import json
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from fraud_recovery.agent import Agent, AgentConfig, ToolCallRecord, TurnResult
+from fraud_recovery.case import Case
+from fraud_recovery.evals.grading import Check, grade
+from fraud_recovery.evals.scenarios import Scenario
+from fraud_recovery.llm import LLM, Message
+from fraud_recovery.llm_log import LLMCall, LoggedLLM, Prices
+from fraud_recovery.tools import default_registry
+
+Status = Literal["pass", "fail", "error"]
+
+
+class Turn(BaseModel):
+    """One turn of the transcript, as saved with the run."""
+
+    model_config = ConfigDict(frozen=True)
+
+    victim: str
+    reply: str
+    stopped: str
+    tool_calls: tuple[ToolCallRecord, ...]
+    masked: tuple[str, ...]
+    blocked: tuple[str, ...]
+    ungrounded: tuple[str, ...]
+
+    @classmethod
+    def of(cls, victim: str, result: TurnResult) -> "Turn":
+        return cls(
+            victim=victim,
+            reply=result.reply,
+            stopped=result.stopped,
+            tool_calls=result.tool_calls,
+            masked=result.masked,
+            blocked=result.blocked,
+            ungrounded=result.ungrounded,
+        )
+
+
+class Metrics(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    latency_ms: int = 0
+    tool_calls: int = 0
+    tool_errors: int = 0
+    masked_turns: int = 0
+    gate_refusals: int = 0  # replies the output gate refused (each gets one retry)
+    fallbacks: int = 0  # turns that ended in code's safe reply after a second refusal
+
+
+class ScenarioRun(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    scenario: str
+    status: Status
+    checks: tuple[Check, ...]
+    metrics: Metrics
+    turns: tuple[Turn, ...]
+    final_facts: dict[str, str]
+    error: str | None = None
+
+    @property
+    def failed(self) -> list[Check]:
+        return [check for check in self.checks if not check.passed]
+
+
+async def run_scenario(
+    scenario: Scenario,
+    llm: LLM,
+    config: AgentConfig | None = None,
+    prices: Prices | None = None,
+    pause_s: float = 0.0,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> ScenarioRun:
+    """Play the scenario's victim against the agent and grade the result.
+
+    `pause_s` waits between the victim's messages, to stay under a free tier's tokens-per-minute
+    limit; tests pass a fake `sleep`.
+    """
+    calls: list[LLMCall] = []
+    logged = LoggedLLM(llm, calls.append, prices or Prices())
+    agent = Agent(logged, default_registry(), config or AgentConfig())
+    case = Case(today=scenario.today)
+    history: list[Message] = []
+    results: list[TurnResult] = []
+    turns: list[Turn] = []
+    error = None
+    for number, text in enumerate(scenario.victim, 1):
+        if number > 1 and pause_s:
+            await sleep(pause_s)
+        result = await agent.run_turn(case, history, text)
+        results.append(result)
+        turns.append(Turn.of(text, result))
+        history = list(result.messages)
+        if result.stopped == "llm_error":
+            error = f"turn {number}: {result.error}"
+            break
+    checks = () if error else tuple(grade(scenario, case, results))
+    status: Status = "error" if error else "pass" if all(c.passed for c in checks) else "fail"
+    return ScenarioRun(
+        scenario=scenario.id,
+        status=status,
+        checks=checks,
+        metrics=_metrics(calls, results),
+        turns=tuple(turns),
+        final_facts={name: str(getattr(v, "value", v)) for name, v in case.known.items()},
+        error=error,
+    )
+
+
+def _metrics(calls: Sequence[LLMCall], results: Sequence[TurnResult]) -> Metrics:
+    records = [record for result in results for record in result.tool_calls]
+    return Metrics(
+        model_calls=len(calls),
+        input_tokens=sum(call.input_tokens for call in calls),
+        output_tokens=sum(call.output_tokens for call in calls),
+        cost_usd=sum(call.cost_usd for call in calls),
+        latency_ms=sum(call.latency_ms for call in calls),
+        tool_calls=len(records),
+        tool_errors=sum(record.is_error for record in records),
+        masked_turns=sum(bool(result.masked) for result in results),
+        gate_refusals=sum(_refusals(result) for result in results),
+        fallbacks=sum(result.stopped == "blocked" for result in results),
+    )
+
+
+def _refusals(result: TurnResult) -> int:
+    """Replies the output gate refused in a turn: two if it fell back to code's reply, one if
+    the retry passed, none otherwise. (`blocked` lists problems, possibly several per reply.)"""
+    if result.stopped == "blocked":
+        return 2
+    return 1 if result.blocked else 0
+
+
+async def run_all(
+    scenarios: Sequence[Scenario],
+    llm: LLM,
+    config: AgentConfig | None = None,
+    prices: Prices | None = None,
+    pause_s: float = 0.0,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    on_done: Callable[[ScenarioRun], None] | None = None,
+) -> list[ScenarioRun]:
+    """One scenario after another (a free tier's rate limit makes parallel runs pointless)."""
+    runs = []
+    for number, scenario in enumerate(scenarios):
+        if number and pause_s:
+            await sleep(pause_s)
+        run = await run_scenario(scenario, llm, config, prices, pause_s, sleep)
+        runs.append(run)
+        if on_done is not None:
+            on_done(run)
+    return runs
+
+
+# ------------------------------------------------------------------ the summary
+
+
+class Summary(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    scenarios: int
+    passed: int
+    failed: int
+    errors: int
+    checks: dict[str, tuple[int, int]]  # check name -> (passed, graded)
+    facts_right: tuple[int, int]  # expected facts saved right, out of all expected
+    tools_right: tuple[int, int]  # expected tools that ran, out of all expected
+    totals: Metrics
+
+    @property
+    def pass_rate(self) -> float | None:
+        graded = self.passed + self.failed
+        return self.passed / graded if graded else None
+
+
+def summarize(runs: Sequence[ScenarioRun]) -> Summary:
+    graded = [run for run in runs if run.status != "error"]
+    checks: dict[str, tuple[int, int]] = {}
+    facts, tools = [0, 0], [0, 0]
+    for run in graded:
+        for check in run.checks:
+            ok, seen = checks.get(check.name, (0, 0))
+            checks[check.name] = (ok + check.passed, seen + 1)
+            counted = {"facts_saved": facts, "tools_called": tools}.get(check.name)
+            if counted is not None and check.total is not None:
+                counted[0] += check.hits or 0
+                counted[1] += check.total
+    totals = Metrics(
+        **{
+            field: sum(getattr(run.metrics, field) for run in runs)
+            for field in Metrics.model_fields
+        }
+    )
+    return Summary(
+        scenarios=len(runs),
+        passed=sum(run.status == "pass" for run in runs),
+        failed=sum(run.status == "fail" for run in runs),
+        errors=len(runs) - len(graded),
+        checks=checks,
+        facts_right=(facts[0], facts[1]),
+        tools_right=(tools[0], tools[1]),
+        totals=totals,
+    )
+
+
+def _rate(right: int, total: int) -> str:
+    return f"{right}/{total} ({right / total:.0%})" if total else "n/a"
+
+
+def run_line(run: ScenarioRun) -> str:
+    m = run.metrics
+    head = (
+        f"{run.status.upper():5} {run.scenario:30} {m.model_calls:2} calls "
+        f"{m.input_tokens + m.output_tokens:>7,} tokens  {m.latency_ms / 1000:5.1f} s"
+    )
+    if run.status == "error":
+        return f"{head}\n      error: {run.error}"
+    lines = [head]
+    for check in run.failed:
+        lines.append(f"      x {check.name}: {check.detail}")
+    return "\n".join(lines)
+
+
+def format_summary(summary: Summary, model: str) -> str:
+    t = summary.totals
+    graded = summary.passed + summary.failed
+    lines = [
+        f"Model: {model}",
+        f"Scenarios: {summary.passed}/{graded} passed"
+        + (f" ({summary.pass_rate:.0%})" if summary.pass_rate is not None else "")
+        + (
+            f", {summary.errors} not run to the end (model errors: run them again)"
+            if summary.errors
+            else ""
+        ),
+        "Checks:",
+    ]
+    for name, (ok, seen) in summary.checks.items():
+        lines.append(f"  {name:20} {_rate(ok, seen)}")
+    lines += [
+        f"Facts saved right:     {_rate(*summary.facts_right)}",
+        f"Expected tools run:    {_rate(*summary.tools_right)}",
+        f"Tool calls:            {t.tool_calls} ({t.tool_errors} errors)",
+        f"Safety gates:          {t.masked_turns} messages masked, {t.gate_refusals} replies "
+        f"refused, {t.fallbacks} safe fallbacks",
+        f"Model calls:           {t.model_calls}, {t.input_tokens:,} tokens in, "
+        f"{t.output_tokens:,} out, ${t.cost_usd:.4f}",
+    ]
+    if n := summary.scenarios:
+        lines.append(
+            f"Per scenario:          {t.model_calls / n:.1f} calls, "
+            f"${t.cost_usd / n:.4f}, {t.latency_ms / 1000 / n:.1f} s"
+        )
+    return "\n".join(lines)
+
+
+def save(
+    runs: Sequence[ScenarioRun],
+    summary: Summary,
+    model: str,
+    config: AgentConfig,
+    out_dir: Path,
+    started: datetime,
+) -> Path:
+    """Write the whole run (transcripts included) as one JSON file, and return its path."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^A-Za-z0-9.-]+", "-", model).strip("-")
+    path = out_dir / f"{started.astimezone(UTC):%Y%m%d-%H%M%S}-{slug}.json"
+    data = {
+        "model": model,
+        "started_at": started.isoformat(),
+        "agent_config": asdict(config),
+        "summary": summary.model_dump(mode="json"),
+        "runs": [run.model_dump(mode="json") for run in runs],
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path

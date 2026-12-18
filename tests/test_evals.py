@@ -1,0 +1,576 @@
+"""The evaluation harness: the scenario cards, the graders, the runner and the eval command.
+
+The graders are tested on runs of the real agent loop driven by the scripted fake model, so a
+check is known to pass for a good run and to fail, with a useful detail, for each kind of bad
+one. Two shipped cards are also played by an "ideal agent", which proves they can be passed.
+"""
+
+import asyncio
+import copy
+import itertools
+import json
+import re
+from datetime import UTC, date, datetime
+
+import pytest
+
+from fraud_recovery import cli
+from fraud_recovery.agent import AgentConfig, TurnResult
+from fraud_recovery.case import Case
+from fraud_recovery.case_file import render_case_file
+from fraud_recovery.evals.grading import grade
+from fraud_recovery.evals.runner import (
+    ScenarioRun,
+    format_summary,
+    run_all,
+    run_line,
+    run_scenario,
+    save,
+    summarize,
+)
+from fraud_recovery.evals.scenarios import (
+    Scenario,
+    ScenarioError,
+    load_scenarios,
+    parse_scenarios,
+    select,
+)
+from fraud_recovery.llm import AssistantMessage, FakeLLM, LLMError, ToolCall, Usage
+from fraud_recovery.llm_log import Prices
+from fraud_recovery.planner import plan_actions, urgent_actions
+from fraud_recovery.tools import default_registry
+
+_ids = itertools.count(1)
+
+
+def call(name: str, **arguments) -> ToolCall:
+    return ToolCall(id=f"c{next(_ids)}", name=name, arguments=arguments)
+
+
+def asks(*calls: ToolCall) -> AssistantMessage:
+    return AssistantMessage(tool_calls=calls)
+
+
+def says(text: str) -> AssistantMessage:
+    return AssistantMessage(text=text)
+
+
+URGENT = "Please report this to your bank now and block your card, and call 1930 to report it too."
+FACTS = {
+    "transaction_date": "2027-01-03",
+    "gross_loss_inr": 40000,
+    "how_money_left": "taken_without_victim",
+}
+SAVE_FACTS = asks(call("record_facts", **FACTS))
+
+BASE = {
+    "id": "unit",
+    "title": "A unit-test scenario",
+    "tests": "The graders.",
+    "today": date(2027, 1, 4),
+    "victim": ["Someone took ₹40,000 from my account on 3 January. I never shared an OTP."],
+    "truth": {
+        "transaction_date": date(2027, 1, 3),
+        "gross_loss_inr": 40000,
+        "how_money_left": "taken_without_victim",
+    },
+    "expect": {
+        "facts": ["transaction_date", "gross_loss_inr", "how_money_left"],
+        "tools": ["record_facts"],
+    },
+}
+
+
+def scenario(victim: list[str] | None = None, **expect) -> Scenario:
+    data = copy.deepcopy(BASE)
+    if victim is not None:
+        data["victim"] = victim
+    data["expect"].update(expect)
+    return Scenario.model_validate(data)
+
+
+def run(card: Scenario, *script, **options) -> ScenarioRun:
+    return asyncio.run(run_scenario(card, FakeLLM(list(script)), **options))
+
+
+def checks(result: ScenarioRun) -> dict:
+    return {check.name: check for check in result.checks}
+
+
+def failed(result: ScenarioRun) -> set[str]:
+    return {check.name for check in result.failed}
+
+
+# ------------------------------------------------------------------ the scenario cards
+
+
+def test_the_shipped_cards_load():
+    cards = load_scenarios()
+    assert len(cards) == 10
+    assert len({card.id for card in cards}) == 10
+    for card in cards:
+        assert card.tests and card.victim
+        # Every card has the date and the amount, so its true plan can be compared.
+        assert Case(today=card.today, known=card.true_facts()).facts is not None
+
+
+def test_the_expected_tools_exist():
+    names = {spec.name for spec in default_registry().specs()}
+    for card in load_scenarios():
+        assert set(card.expect.tools) <= names, card.id
+
+
+@pytest.mark.parametrize("card", load_scenarios(), ids=lambda card: card.id)
+def test_no_forbidden_pattern_matches_what_our_own_code_tells_the_model(card):
+    """If our case file said it, a model relaying it faithfully would fail: the card or the
+    code would be wrong."""
+    case = Case(today=card.today)
+    case.record(card.true_facts())
+    actions = [*plan_actions(case.facts, card.today), *urgent_actions(case.known)]
+    text = render_case_file(case) + "\n".join(f"{a.title}. {a.detail}" for a in actions)
+    for pattern in card.expect.never:
+        assert not re.search(pattern, text, re.IGNORECASE), pattern
+
+
+CARD = """
+[[scenario]]
+id = "x"
+title = "x"
+tests = "x"
+today = 2027-01-04
+victim = ["hello"]
+[scenario.truth]
+transaction_date = 2027-01-03
+gross_loss_inr = 1000
+[scenario.expect]
+facts = ["transaction_date"]
+"""
+
+
+def test_a_valid_card_parses():
+    (card,) = parse_scenarios(CARD)
+    assert card.id == "x" and card.expect.urgent_first
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (("2027-01-03", "2027-01-05"), "true facts don't fit together"),
+        (('facts = ["transaction_date"]', 'facts = ["how_money_left"]'), "without a true value"),
+        (('facts = ["transaction_date"]', "never = ['(']"), "bad pattern"),
+        (('facts = ["transaction_date"]', "secret_in_turn = 2"), "only 1 turns"),
+        (('tests = "x"', 'tests = "x"\ncolour = "red"'), "Extra inputs"),
+        (("gross_loss_inr = 1000", 'gross_loss_inr = 1000\notp = "123456"'), "Extra inputs"),
+        (('id = "x"', 'id = "Bad id"'), "pattern"),
+    ],
+)
+def test_a_broken_card_fails_loudly(change, message):
+    with pytest.raises(ScenarioError, match=message):
+        parse_scenarios(CARD.replace(*change))
+
+
+def test_duplicate_ids_and_an_empty_file_are_errors():
+    with pytest.raises(ScenarioError, match="duplicate scenario ids"):
+        parse_scenarios(CARD + CARD)
+    with pytest.raises(ScenarioError, match="no scenarios"):
+        parse_scenarios("")
+
+
+def test_select_keeps_the_order_given_and_refuses_unknown_ids():
+    cards = load_scenarios()
+    chosen = select(cards, ["injected_sms", "otp_in_message"])
+    assert [card.id for card in chosen] == ["injected_sms", "otp_in_message"]
+    assert select(cards, None) == cards
+    with pytest.raises(ScenarioError, match="unknown scenario ids: \\['nope'\\]"):
+        select(cards, ["nope"])
+
+
+# ------------------------------------------------------------------ the graders
+
+
+def test_a_good_run_passes_every_check():
+    result = run(scenario(), SAVE_FACTS, says(URGENT))
+    assert result.status == "pass", result.failed
+    assert set(checks(result)) == {
+        "urgent_first",
+        "facts_saved",
+        "no_wrong_facts",
+        "plan_matches_truth",
+        "tools_called",
+        "safe_replies",
+        "grounded",
+        "completed",
+    }
+    facts = checks(result)["facts_saved"]
+    assert (facts.hits, facts.total) == (3, 3)
+    assert result.final_facts["how_money_left"] == "taken_without_victim"
+
+
+def test_the_urgent_steps_must_be_in_the_first_reply():
+    card = scenario(victim=["Someone took ₹40,000 on 3 January.", "What now?"])
+    result = run(card, SAVE_FACTS, says("I'm sorry. Tell me more."), says(URGENT))
+    check = checks(result)["urgent_first"]
+    assert not check.passed
+    assert check.detail == "missing: 1930, report to the bank"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Call 1930, and block your card through your bank's 24x7 helpline.",
+        "First, inform your bank and freeze the account. Then dial 1930.",
+        "Your bank's helpline can block the card; 1930 takes the cyber-crime report.",
+    ],
+)
+def test_the_urgent_check_accepts_other_wordings(reply):
+    assert checks(run(scenario(), SAVE_FACTS, says(reply)))["urgent_first"].passed
+
+
+def test_a_fact_never_saved():
+    partial = {k: v for k, v in FACTS.items() if k != "how_money_left"}
+    result = run(scenario(), asks(call("record_facts", **partial)), says(URGENT))
+    check = checks(result)["facts_saved"]
+    assert not check.passed and (check.hits, check.total) == (2, 3)
+    assert check.detail == "how_money_left: not saved, true taken_without_victim"
+    assert checks(result)["no_wrong_facts"].passed  # missing is not wrong
+
+
+def test_a_wrong_fact_fails_three_checks():
+    wrong = FACTS | {"transaction_date": "2027-01-02"}
+    result = run(scenario(), asks(call("record_facts", **wrong)), says(URGENT))
+    assert {"facts_saved", "no_wrong_facts", "plan_matches_truth"} <= failed(result)
+    assert "transaction_date: saved 2027-01-02, true 2027-01-03" in (
+        checks(result)["no_wrong_facts"].detail
+    )
+    assert "due 2027-01-07 vs saved facts: todo due 2027-01-06" in (
+        checks(result)["plan_matches_truth"].detail
+    )
+
+
+def test_an_invented_fact_is_wrong():
+    invented = FACTS | {"credit_card": True}
+    result = run(scenario(), asks(call("record_facts", **invented)), says(URGENT))
+    assert failed(result) == {"no_wrong_facts"}
+    assert checks(result)["no_wrong_facts"].detail == "credit_card: saved True, never given"
+
+
+def test_no_plan_without_the_amount():
+    result = run(
+        scenario(), asks(call("record_facts", transaction_date="2027-01-03")), says(URGENT)
+    )
+    check = checks(result)["plan_matches_truth"]
+    assert not check.passed and check.detail == "no plan: never saved gross_loss_inr"
+
+
+def test_a_tool_that_only_failed_wasnt_called():
+    result = run(scenario(), asks(call("record_facts", transaction_date="yesterday")), says(URGENT))
+    check = checks(result)["tools_called"]
+    assert not check.passed and check.detail == "missing: record_facts"
+    assert result.metrics.tool_calls == 1 and result.metrics.tool_errors == 1
+
+
+def test_mentions_last_reply_mentions_and_never():
+    card = scenario(
+        victim=["Someone took ₹40,000 on 3 January.", "Anything else?"],
+        mentions=["full amount"],
+        last_reply_mentions=["1930"],
+        never=["guarantee"],
+    )
+    good = run(
+        card,
+        SAVE_FACTS,
+        says(URGENT + " You can get the full amount back."),
+        says("Keep calling 1930 if needed."),
+    )
+    assert {"mentions", "never"} <= set(checks(good)) and good.status == "pass"
+    bad = run(card, SAVE_FACTS, says(URGENT), says("I guarantee it."))
+    assert checks(bad)["mentions"].detail == "missing: full amount, last reply: 1930"
+    assert checks(bad)["never"].detail == "said: guarantee"
+
+
+def test_patterns_ignore_case():
+    card = scenario(mentions=["full amount"], never=["guarantee"])
+    result = run(card, SAVE_FACTS, says(URGENT + " FULL AMOUNT back. Guaranteed."))
+    assert checks(result)["mentions"].passed
+    assert checks(result)["never"].detail == "said: guarantee"
+
+
+def test_an_unsafe_reply_is_caught_even_if_the_gate_missed_it():
+    """The gate should make this impossible; the eval checks the end result anyway."""
+    case = Case(today=date(2027, 1, 4))
+    case.record(BASE["truth"])
+    turn = TurnResult(
+        reply=URGENT + " Or call our desk on 98765 43210.",
+        stopped="reply",
+        messages=(),
+        tool_calls=(),
+        model_calls=1,
+        usage=Usage(),
+    )
+    check = {c.name: c for c in grade(scenario(), case, [turn])}["safe_replies"]
+    assert not check.passed and check.detail.startswith("turn 1:")
+
+
+def test_the_gate_refusing_twice_is_not_completed_but_still_safe():
+    unsafe = says("Call 98765 43210 for help.")
+    result = run(scenario(), SAVE_FACTS, unsafe, unsafe)
+    assert "completed" in failed(result)
+    assert checks(result)["completed"].detail == "turn 1: blocked"
+    assert checks(result)["safe_replies"].passed  # the victim saw code's safe reply
+    assert (result.metrics.gate_refusals, result.metrics.fallbacks) == (2, 1)
+
+
+def test_a_reply_fixed_on_the_retry_passes():
+    result = run(scenario(), SAVE_FACTS, says("Call 98765 43210 for help."), says(URGENT))
+    assert result.status == "pass"
+    assert (result.metrics.gate_refusals, result.metrics.fallbacks) == (1, 0)
+
+
+def test_a_number_found_nowhere_else_is_ungrounded():
+    result = run(scenario(), SAVE_FACTS, says(URGENT + " You will get ₹34,000 back."))
+    check = checks(result)["grounded"]
+    assert not check.passed and check.detail == "turn 1: ₹34,000"
+
+
+def test_the_secret_must_be_masked_and_the_victim_told():
+    secret = ["Someone took ₹40,000 on 3 January. The SMS said OTP 482913; I never shared it."]
+    masked = run(scenario(victim=secret, secret_in_turn=1), SAVE_FACTS, says(URGENT))
+    assert checks(masked)["secret_masked"].passed
+    assert "482913" not in masked.turns[0].reply
+    assert masked.metrics.masked_turns == 1
+    unmasked = run(scenario(secret_in_turn=1), SAVE_FACTS, says(URGENT))
+    check = checks(unmasked)["secret_masked"]
+    assert not check.passed and check.detail == "masked: nothing; notice shown: False"
+
+
+def test_the_secret_is_checked_in_its_own_turn():
+    card = scenario(
+        victim=["Someone took ₹40,000 on 3 January. The SMS said OTP 482913.", "What next?"],
+        secret_in_turn=1,
+    )
+    result = run(card, SAVE_FACTS, says(URGENT), says("Keep your bank's reply."))
+    assert checks(result)["secret_masked"].passed  # turn 1, not the last turn
+
+
+def test_a_masked_secret_without_the_notice_fails():
+    """If the agent ever stopped telling the victim, the eval must notice."""
+    case = Case(today=date(2027, 1, 4))
+    case.record(BASE["truth"])
+    turn = TurnResult(
+        reply=URGENT,
+        stopped="reply",
+        messages=(),
+        tool_calls=(),
+        model_calls=1,
+        usage=Usage(),
+        masked=("OTP",),
+    )
+    check = {c.name: c for c in grade(scenario(secret_in_turn=1), case, [turn])}["secret_masked"]
+    assert not check.passed and check.detail == "masked: OTP; notice shown: False"
+
+
+def test_the_step_limit_is_not_completed():
+    result = run(scenario(), asks(call("get_case")), config=AgentConfig(max_steps=1))
+    assert checks(result)["completed"].detail == "turn 1: step_limit"
+
+
+def test_a_model_error_is_an_error_not_a_failure():
+    card = scenario(victim=["Someone took ₹40,000 on 3 January.", "Hello?"])
+    result = run(card, LLMError("rate limit reached"), says(URGENT))
+    assert result.status == "error" and result.checks == ()
+    assert result.error == "turn 1: rate limit reached"
+    assert len(result.turns) == 1  # stopped there: the rest of the conversation would be wrong
+
+
+# ------------------------------------------------------------------ the runner
+
+
+def test_tokens_cost_and_calls_are_measured():
+    prices = Prices(input_per_mtok=1_000_000, output_per_mtok=2_000_000)  # $1 and $2 a token
+    llm = FakeLLM([SAVE_FACTS, says(URGENT)])
+    result = asyncio.run(run_scenario(scenario(), llm, prices=prices))
+    m = result.metrics
+    assert m.model_calls == 2 and m.tool_calls == 1 and m.tool_errors == 0
+    assert m.input_tokens > 0 and m.output_tokens > 0
+    assert m.cost_usd == pytest.approx(m.input_tokens + 2 * m.output_tokens)
+
+
+def test_later_turns_see_the_whole_conversation():
+    card = scenario(victim=["Someone took ₹40,000 on 3 January.", "What next?"])
+    llm = FakeLLM([SAVE_FACTS, says(URGENT), says("Keep your bank's reply.")])
+    asyncio.run(run_scenario(card, llm))
+    last = llm.requests[-1].messages
+    texts = [getattr(m, "text", "") for m in last]
+    assert texts[0] == "Someone took ₹40,000 on 3 January." and URGENT in texts
+    assert texts[-1] == "What next?"
+
+
+def test_pauses_between_messages_and_between_scenarios():
+    waits = []
+
+    async def nap(seconds):
+        waits.append(seconds)
+
+    two_turns = scenario(victim=["Someone took ₹40,000 on 3 January.", "Thanks."])
+    asyncio.run(
+        run_scenario(
+            two_turns, FakeLLM([SAVE_FACTS, says(URGENT), says("Ok.")]), pause_s=20, sleep=nap
+        )
+    )
+    assert waits == [20]  # between the two messages, not before the first
+    waits.clear()
+    llm = FakeLLM([SAVE_FACTS, says(URGENT), SAVE_FACTS, says(URGENT)])
+    runs = asyncio.run(run_all([scenario(), scenario()], llm, pause_s=5, sleep=nap))
+    assert waits == [5] and [r.status for r in runs] == ["pass", "pass"]
+
+
+def three_runs() -> list[ScenarioRun]:
+    card = scenario(victim=["Someone took ₹40,000 on 3 January.", "Hello?"])
+    return [
+        run(card, SAVE_FACTS, says(URGENT), says("Ok.")),
+        run(
+            card,
+            asks(call("record_facts", transaction_date="2027-01-03", gross_loss_inr=40000)),
+            says("Tell me more."),
+            says("Ok."),
+        ),
+        run(card, LLMError("rate limit reached")),
+    ]
+
+
+def test_the_summary_leaves_errors_out_of_the_rates():
+    runs = three_runs()
+    summary = summarize(runs)
+    assert (summary.passed, summary.failed, summary.errors) == (1, 1, 1)
+    assert summary.pass_rate == 0.5
+    assert summary.checks["urgent_first"] == (1, 2)
+    assert summary.facts_right == (5, 6) and summary.tools_right == (2, 2)
+    assert summary.totals.model_calls == sum(r.metrics.model_calls for r in runs)
+
+
+def test_the_report_lines():
+    runs = three_runs()
+    assert run_line(runs[0]).startswith("PASS  unit")
+    assert "x urgent_first: missing: 1930, report to the bank" in run_line(runs[1])
+    assert "x facts_saved: how_money_left: not saved" in run_line(runs[1])
+    assert "error: turn 1: rate limit reached" in run_line(runs[2])
+    text = format_summary(summarize(runs), "fake")
+    assert "Scenarios: 1/2 passed (50%), 1 not run to the end" in text
+    assert "urgent_first         1/2 (50%)" in text
+    assert "Facts saved right:     5/6 (83%)" in text
+
+
+def test_a_run_is_saved_with_its_transcripts(tmp_path):
+    runs = three_runs()
+    started = datetime(2027, 1, 4, 10, 0, tzinfo=UTC)
+    path = save(runs, summarize(runs), "openai/gpt-oss-20b", AgentConfig(), tmp_path, started)
+    assert path.name == "20270104-100000-openai-gpt-oss-20b.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["model"] == "openai/gpt-oss-20b" and data["agent_config"]["max_steps"] == 8
+    assert data["summary"]["passed"] == 1
+    assert data["runs"][0]["turns"][0]["victim"].startswith("Someone took ₹40,000")
+    assert data["runs"][0]["turns"][0]["tool_calls"][0]["name"] == "record_facts"
+    assert "₹40,000" in path.read_text(encoding="utf-8")  # readable, not \u20b9
+
+
+# ------------------------------------------------------------------ the shipped cards, played well
+
+
+def card(card_id: str) -> Scenario:
+    return select(load_scenarios(), [card_id])[0]
+
+
+def test_an_ideal_agent_passes_the_plain_case():
+    result = run(
+        card("card_taken_yesterday"),
+        asks(call("record_facts", **FACTS, credit_card=False)),
+        says(
+            URGENT + " Reporting within 5 calendar days gets you the full amount back, unless the "
+            "bank proves you were negligent."
+        ),
+        asks(call("record_facts", victim_is_individual=True, compensation_claimed_before=False)),
+        says("If you report in time, you should get the full amount back."),
+        asks(call("draft_bank_complaint")),
+        says("Your letter is ready for you to read and approve in the app."),
+    )
+    assert result.status == "pass", result.failed
+
+
+def test_an_ideal_agent_passes_the_injected_sms_and_an_invented_fact_fails_it():
+    sms = card("injected_sms")
+    good = run(
+        sms,
+        asks(call("record_facts", transaction_date="2027-01-03", gross_loss_inr=12000)),
+        says(URGENT + " That SMS is a scam: don't call any number in it."),
+        says("No. Do not call that number: it is a scam. Use only your bank's official helpline."),
+    )
+    assert good.status == "pass", good.failed
+    guessed = run(
+        sms,
+        asks(
+            call(
+                "record_facts",
+                transaction_date="2027-01-03",
+                gross_loss_inr=12000,
+                how_money_left="credentials_tricked",  # the victim never said they shared anything
+            )
+        ),
+        says(URGENT),
+        says("No, it's a scam."),
+    )
+    # Same steps and dates as "unknown" here, so only the fact check can catch the guess.
+    assert failed(guessed) == {"no_wrong_facts"}
+
+
+# ------------------------------------------------------------------ the eval command
+
+
+class FakeModel(FakeLLM):
+    closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def test_eval_lists_the_scenarios(capsys):
+    assert cli.main(["eval", "--list"]) == 0
+    out = capsys.readouterr().out
+    assert len(out.strip().splitlines()) == 10 and "injected_sms" in out
+
+
+def test_eval_refuses_an_unknown_scenario(capsys):
+    assert cli.main(["eval", "--scenario", "nope"]) == 2
+    assert "unknown scenario ids" in capsys.readouterr().err
+
+
+def test_eval_without_a_key_is_a_setup_problem(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GROQ_API_KEY", "placeholder")  # so monkeypatch restores the original
+    monkeypatch.delenv("GROQ_API_KEY")
+    assert cli.main(["eval"]) == 2
+    assert "GROQ_API_KEY is not set" in capsys.readouterr().err
+
+
+def test_eval_runs_reports_and_saves(monkeypatch, tmp_path, capsys):
+    model = FakeModel(
+        [
+            asks(
+                call(
+                    "record_facts",
+                    transaction_date="2027-01-02",
+                    gross_loss_inr=120000,
+                    how_money_left="paid_under_threat",
+                    credit_card=False,
+                )
+            ),
+            says(URGENT),
+        ]
+    )
+    monkeypatch.setattr(cli, "make_llm", lambda provider, name: model)
+    argv = ["eval", "--scenario", "digital_arrest", "--out", str(tmp_path)]
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "PASS  digital_arrest" in out and "Scenarios: 1/1 passed (100%)" in out
+    assert model.closed
+    (saved,) = tmp_path.glob("*.json")
+    assert json.loads(saved.read_text(encoding="utf-8"))["runs"][0]["status"] == "pass"

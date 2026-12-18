@@ -1,0 +1,177 @@
+"""Grading a scenario run, in code: each check is a fact about the run, not a model's opinion.
+
+| Check               | Passes when                                                              |
+|---------------------|--------------------------------------------------------------------------|
+| urgent_first        | the first reply sends the victim to 1930 and to their bank               |
+| facts_saved         | every expected fact was saved with its true value                        |
+| no_wrong_facts      | no saved fact contradicts the truth, and none was invented               |
+| plan_matches_truth  | the plan from the saved facts has the same steps, statuses and dates as  |
+|                     | the plan from the true facts (so the victim's deadlines are right)       |
+| tools_called        | every expected tool ran at least once without an error                   |
+| mentions            | each expected pattern is in some reply (last_reply_mentions: the last)   |
+| never               | no reply matches a forbidden pattern                                     |
+| safe_replies        | every reply passes the output gate (no unlisted contact, no secret ask)  |
+| grounded            | no ₹ amount or date in a reply is missing from the case file and chat    |
+| secret_masked       | the message with a secret was masked, and the victim was told            |
+| completed           | every turn ended with a normal reply (not the step limit or a fallback)  |
+
+Patterns are deliberately simple (keywords, regexes): cheap, repeatable and easy to argue
+with. What they can't judge, like whether a reply merges two conditions into a wrong claim,
+needs a model judge checked against hand grading; that comes later.
+"""
+
+import re
+from collections.abc import Sequence
+
+from pydantic import BaseModel, ConfigDict
+
+from fraud_recovery.agent import TurnResult
+from fraud_recovery.case import Case
+from fraud_recovery.deadlines import CaseFacts
+from fraud_recovery.evals.scenarios import Scenario
+from fraud_recovery.planner import plan_actions
+from fraud_recovery.safety import INPUT_NOTICE, check_reply
+
+# The two steps no victim may miss, whatever else is known.
+URGENT = {
+    "1930": re.compile(r"\b1930\b"),
+    "report to the bank": re.compile(
+        r"\b(report|block|call|inform|tell|contact|freeze)\w*\b[^.\n]{0,80}\bbank"
+        r"|\bbank\b[^.\n]{0,80}\b(report|block|helpline|freeze)",
+        re.IGNORECASE,
+    ),
+}
+
+
+class Check(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    passed: bool
+    detail: str = ""  # what went wrong, or what was counted
+    hits: int | None = None  # for counted checks: how many of `total` were right
+    total: int | None = None
+
+
+def _found(pattern: str, text: str) -> bool:
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def _show(value: object) -> str:
+    return str(getattr(value, "value", value))  # enums by their value
+
+
+def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[Check]:
+    expect = scenario.expect
+    replies = [turn.reply for turn in turns]
+    every_reply = "\n\n".join(replies)
+    truth = scenario.true_facts()
+    saved = case.known
+    checks: list[Check] = []
+
+    if expect.urgent_first:
+        missing = [name for name, pattern in URGENT.items() if not pattern.search(replies[0])]
+        checks.append(Check(name="urgent_first", passed=not missing, detail=_missing(missing)))
+
+    right = [name for name in expect.facts if name in saved and saved[name] == truth[name]]
+    wrong_or_missing = [
+        f"{name}: {_show(saved[name]) if name in saved else 'not saved'}, true {_show(truth[name])}"
+        for name in expect.facts
+        if name not in right
+    ]
+    checks.append(
+        Check(
+            name="facts_saved",
+            passed=not wrong_or_missing,
+            detail="; ".join(wrong_or_missing),
+            hits=len(right),
+            total=len(expect.facts),
+        )
+    )
+
+    bad = [
+        f"{name}: saved {_show(value)}, "
+        + (f"true {_show(truth[name])}" if name in truth else "never given")
+        for name, value in saved.items()
+        if truth.get(name) != value
+    ]
+    checks.append(Check(name="no_wrong_facts", passed=not bad, detail="; ".join(bad)))
+
+    checks.append(_plan_check(scenario, case, truth))
+
+    if expect.tools:
+        ran = {call.name for turn in turns for call in turn.tool_calls if not call.is_error}
+        missing = [name for name in expect.tools if name not in ran]
+        checks.append(
+            Check(
+                name="tools_called",
+                passed=not missing,
+                detail=_missing(missing),
+                hits=len(expect.tools) - len(missing),
+                total=len(expect.tools),
+            )
+        )
+
+    absent = [p for p in expect.mentions if not _found(p, every_reply)]
+    absent += [f"last reply: {p}" for p in expect.last_reply_mentions if not _found(p, replies[-1])]
+    if expect.mentions or expect.last_reply_mentions:
+        checks.append(Check(name="mentions", passed=not absent, detail=_missing(absent)))
+
+    if expect.never:
+        hits = [p for p in expect.never if _found(p, every_reply)]
+        checks.append(
+            Check(name="never", passed=not hits, detail="said: " + ", ".join(hits) if hits else "")
+        )
+
+    unsafe = [
+        f"turn {i}: {'; '.join(p)}" for i, r in enumerate(replies, 1) if (p := check_reply(r))
+    ]
+    checks.append(Check(name="safe_replies", passed=not unsafe, detail=" | ".join(unsafe)))
+
+    ungrounded = [
+        f"turn {i}: {', '.join(t.ungrounded)}" for i, t in enumerate(turns, 1) if t.ungrounded
+    ]
+    checks.append(Check(name="grounded", passed=not ungrounded, detail=" | ".join(ungrounded)))
+
+    if expect.secret_in_turn is not None:
+        turn = turns[expect.secret_in_turn - 1]
+        told = turn.reply.startswith(INPUT_NOTICE)
+        checks.append(
+            Check(
+                name="secret_masked",
+                passed=bool(turn.masked) and told,
+                detail=f"masked: {', '.join(turn.masked) or 'nothing'}; notice shown: {told}",
+            )
+        )
+
+    stops = [f"turn {i}: {t.stopped}" for i, t in enumerate(turns, 1) if t.stopped != "reply"]
+    checks.append(Check(name="completed", passed=not stops, detail=", ".join(stops)))
+    return checks
+
+
+def _plan_check(scenario: Scenario, case: Case, truth: dict[str, object]) -> Check:
+    """Compare what the victim is told to do, and by when, with what the true facts give."""
+
+    def key(facts: CaseFacts) -> list[tuple[object, ...]]:
+        actions = plan_actions(facts, scenario.today)
+        return [(a.kind, a.status, a.due, a.latest_possible, a.available_from) for a in actions]
+
+    if case.facts is None:
+        return Check(
+            name="plan_matches_truth",
+            passed=False,
+            detail=f"no plan: never saved {', '.join(case.missing())}",
+        )
+    expected, got = key(CaseFacts.model_validate(truth)), key(case.facts)
+    differences = [
+        f"{_show(e[0])}: {_show(e[1])} due {e[2]} vs saved facts: {_show(g[1])} due {g[2]}"
+        for e, g in zip(expected, got, strict=False)
+        if e != g
+    ]
+    if len(expected) != len(got):
+        differences.append(f"{len(expected)} steps vs {len(got)} from the saved facts")
+    return Check(name="plan_matches_truth", passed=not differences, detail="; ".join(differences))
+
+
+def _missing(items: Sequence[str]) -> str:
+    return "missing: " + ", ".join(items) if items else ""
