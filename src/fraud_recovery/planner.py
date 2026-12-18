@@ -24,12 +24,15 @@ from fraud_recovery.deadlines import (
     Deadline,
     DeadlineKind,
     MoneyLeft,
+    ReportingWindow,
     compensation_eligibility,
     compensation_may_apply,
     compute_deadlines,
     format_day,
     is_older_rules_case,
+    later_payments_under_new_rules,
     liability_rules_cover,
+    reporting_window,
     resolution_days,
     third_party_zero_liability_may_apply,
 )
@@ -135,6 +138,8 @@ def _sort_key(action: Action) -> tuple[int, date, int]:
 def _check_today(facts: CaseFacts, today: date) -> None:
     if today < facts.transaction_date:
         raise ValueError("today is before the transaction date")
+    if today < facts.final_transaction_date:
+        raise ValueError("last_transaction_date is in the future")
     for name, when in facts.event_dates().items():
         if when > today:
             raise ValueError(f"{name} is in the future")
@@ -218,6 +223,13 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
     shared_code = facts.how_money_left is MoneyLeft.CREDENTIALS_TRICKED
     if is_older_rules_case(facts):  # a fraud before 1 Jan 2027: counted in working days
         older = "This fraud happened before 1 Jan 2027, so the older RBI rules apply."
+        newer: tuple[str, ...] = ()
+        if later_payments_under_new_rules(facts):
+            older = (
+                "This fraud began before 1 Jan 2027, so the older RBI rules apply to the payments "
+                f"before that day. {_NEWER_RULES_TOO}"
+            )
+            newer = _NEWER_RULES_TOO_RULES
         if shared_code:
             return Action(
                 kind=kind,
@@ -233,7 +245,8 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
                 + (
                     "rbi2017.customer_negligence_liability",
                     "rbi2017.zero_liability_bank_negligence",
-                ),
+                )
+                + newer,
             )
         return Action(
             kind=kind,
@@ -249,13 +262,20 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
                 )
                 + " If the bank was at fault, you have zero liability whenever you report."
             ),
-            rule_ids=_OLDER_REPORTING_RULES + ("rbi2017.zero_liability_bank_negligence",),
+            rule_ids=_OLDER_REPORTING_RULES + ("rbi2017.zero_liability_bank_negligence",) + newer,
         )
     # The 2026 rules. There is no 5-day window when neither its zero liability nor compensation
-    # can apply (deadline None): then it's simply "report now".
-    window = deadline if deadline is not None and today <= deadline.latest_possible else None
-    when = _when(window, today) if window is not None else "now"
-    compensation = window is not None and "rbi2026.compensation" in window.rule_ids
+    # can apply (deadline None): then it's simply "report now". Each payment has its own 5 days,
+    # so past the first payment's, a later one's may still be open: then it's "report today".
+    state = reporting_window(facts, today) if deadline is not None else ReportingWindow.CLOSED
+    window = deadline if state is ReportingWindow.OPEN else None
+    later_only = state is ReportingWindow.LATER_ONLY
+    when = _when(window, today) if window is not None else "today" if later_only else "now"
+    compensation = (
+        deadline is not None
+        and state is not ReportingWindow.CLOSED
+        and "rbi2026.compensation" in deadline.rule_ids
+    )
     rules = ("rbi2026.reporting_channels", "rbi2026.bank_first_response")
     if shared_code:
         rules += (
@@ -275,10 +295,23 @@ def _report_to_bank(facts: CaseFacts, deadline: Deadline | None, today: date) ->
         detail = f"Report {when}. {_UNDER_THREAT}"
     elif window is not None:
         rules += ("rbi2026.burden_of_proof",)
+        of = "the first payment" if facts.over_several_days else "the fraud"
         detail = f"Report {when}. " + _if_made_without_you(
             facts,
-            "reporting within 5 calendar days of the fraud gets you the full amount back, unless "
-            "the bank proves you were negligent.",
+            f"reporting within 5 calendar days of {of} gets you the full amount back, unless the "
+            "bank proves you were negligent.",
+        )
+    elif later_only:
+        rules += ("rbi2026.burden_of_proof", "rbi2026.zero_liability_bank_negligence")
+        detail = (
+            "Report today. Your first payment is more than 5 days old, but the 5 days count from "
+            "each payment, so later ones may still be inside theirs. "
+            + _if_made_without_you(
+                facts,
+                "each payment you report within 5 calendar days of it comes back in full, unless "
+                "the bank proves you were negligent. For the older ones, you still get the money "
+                "back if the bank was at fault; otherwise the bank's policy decides.",
+            )
         )
     else:
         rules += ("rbi2026.zero_liability_bank_negligence",)
@@ -309,10 +342,20 @@ def _if_made_without_you(facts: CaseFacts, outcome: str) -> str:
     """
     if facts.how_money_left is MoneyLeft.TAKEN_WITHOUT_VICTIM:
         return outcome[0].upper() + outcome[1:]
+    payment = "payments" if facts.over_several_days else "payment"
     return (
-        "If someone else made the payment without you, and you gave no one a code, PIN or "
+        f"If someone else made the {payment} without you, and you gave no one a code, PIN or "
         f"password: {outcome}"
     )
+
+
+# A fraud that began before 1 Jan 2027 and went on after it (para 3(2) goes by each payment's date).
+_NEWER_RULES_TOO = (
+    "Payments from 1 Jan 2027 on fall under RBI's 2026 rules instead, which also have a one-time "
+    "compensation scheme for some victims found negligent: ask the bank to apply those rules to "
+    "them."
+)
+_NEWER_RULES_TOO_RULES = ("rbi2026.applicability", "rbi2026.compensation")
 
 
 # A payment the victim made under threat (a "digital arrest", say), under the 2026 rules: a fraud
@@ -371,6 +414,19 @@ def _report_to_ncrp(facts: CaseFacts, deadline: Deadline | None, today: date) ->
             rule_ids=rules + deadline.rule_ids,
             contact_ids=contacts,
         )
+    if deadline is not None and reporting_window(facts, today) is ReportingWindow.LATER_ONLY:
+        return Action(
+            kind=kind,
+            status=ActionStatus.TODO,
+            title=title,
+            detail=(
+                f"{detail} Your first payment is more than 5 days old, but to keep the "
+                "compensation option open for later payments (it applies only if the bank finds "
+                "you negligent), report here today."
+            ),
+            rule_ids=rules + deadline.rule_ids,
+            contact_ids=contacts,
+        )
     return Action(
         kind=kind,
         status=ActionStatus.TODO,
@@ -389,11 +445,17 @@ def _not_covered(facts: CaseFacts) -> str:
             if facts.how_money_left is MoneyLeft.PAID_UNDER_THREAT
             else "after being deceived"
         )
-        return (
+        text = (
             f"You made this payment yourself {how}. The older RBI rules (frauds before 1 Jan "
             "2027) cover only payments you didn't authorise, so they likely don't cover it, and "
             "the bank may not have to refund you."
         )
+        if later_payments_under_new_rules(facts) and how == "under threat":
+            text += (
+                " Payments from 1 Jan 2027 on fall under RBI's 2026 rules instead, which do count "
+                "a payment made under threat as a fraud: ask the bank to apply those rules to them."
+            )
+        return text
     return (
         "You made this payment yourself after being deceived. RBI's rules on who bears a fraud "
         "loss cover payments made without you, with a code tricked out of you, or under threat, "
@@ -403,6 +465,11 @@ def _not_covered(facts: CaseFacts) -> str:
 
 def _scope_rules(facts: CaseFacts) -> tuple[str, ...]:
     if is_older_rules_case(facts):
+        if (
+            later_payments_under_new_rules(facts)
+            and facts.how_money_left is MoneyLeft.PAID_UNDER_THREAT
+        ):
+            return ("rbi2017.scope", "rbi2026.applicability", "rbi2026.fraudulent_transaction")
         return ("rbi2017.scope",)
     return ("rbi2026.fraudulent_transaction", "rbi2026.unauthorised_transaction")
 
@@ -475,6 +542,8 @@ def _claim_compensation(facts: CaseFacts, today: date) -> Action | None:
         amount = f"{format_inr(COMPENSATION_CAP)}, the maximum (85% of your net loss is more)"
     else:
         amount = f"about {format_inr(eligibility.estimate_inr)} (85% of your net loss)"
+    if eligibility.partial:  # a fraud over several days: some payments may not count
+        amount = "at most " + amount.removeprefix("about ") + ", less if only some payments count"
     # Say plainly who has the 5 days: in a live test the model turned "the bank must pay within
     # 5 calendar days of receiving it" into a 5-day deadline for the victim.
     what = (

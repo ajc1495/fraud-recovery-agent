@@ -31,7 +31,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from fraud_recovery.regime import Regime, regime_for
+from fraud_recovery.regime import Regime, crosses_rule_change, regime_for
 
 REPORTING_WINDOW_DAYS = 5  # 76M zero liability; 76T(1)(b) compensation
 RESOLUTION_DAYS_DOMESTIC = 45  # 76Q
@@ -103,6 +103,7 @@ _NEEDS = {
     "bank_outcome": "bank_replied_on",
     "compensation_received_on": "compensation_applied_on",
 }
+_TRANSACTION_DATES = ("transaction_date", "last_transaction_date")
 # Pairs of dates where the first can't come before the second.
 _NOT_BEFORE = (
     ("bank_replied_on", "reported_to_bank_on"),
@@ -116,6 +117,9 @@ class CaseFacts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     transaction_date: date = Field(description="IST date of the earliest fraudulent transaction")
+    # A fraud over several days: the last payment's date (None: all on one day). Deadlines count
+    # from the first payment, the safe choice; a window is "missed" only once the last one's is.
+    last_transaction_date: date | None = None
     gross_loss_inr: Rupees = Field(gt=0)
     recovered_inr: Rupees = Field(default=Decimal(0), ge=0)
     cross_border: bool = False
@@ -137,6 +141,8 @@ class CaseFacts(BaseModel):
     def _check_consistency(self) -> Self:
         if self.recovered_inr > self.gross_loss_inr:
             raise ValueError("the recovered amount can't be more than the loss")
+        if self.final_transaction_date < self.transaction_date:
+            raise ValueError("last_transaction_date is before the transaction date")
         for name, when in self.event_dates().items():
             if when < self.transaction_date:
                 raise ValueError(f"{name} is before the transaction date")
@@ -150,12 +156,25 @@ class CaseFacts(BaseModel):
         return self
 
     def event_dates(self) -> dict[str, date]:
-        """The dates of the steps that have happened so far (not the transaction date)."""
+        """The dates of the steps that have happened so far (not the transaction dates).
+
+        A step can come before the last payment: a victim who reported on day 1 may still lose
+        money on day 3, and that loss is the bank's.
+        """
         return {
             name: value
             for name, value in self
-            if isinstance(value, date) and name != "transaction_date"
+            if isinstance(value, date) and name not in _TRANSACTION_DATES
         }
+
+    @property
+    def final_transaction_date(self) -> date:
+        """The day of the last fraudulent transaction (the first, for a fraud on one day)."""
+        return self.last_transaction_date or self.transaction_date
+
+    @property
+    def over_several_days(self) -> bool:
+        return self.final_transaction_date > self.transaction_date
 
     @property
     def net_loss_inr(self) -> Decimal:
@@ -188,6 +207,8 @@ class Eligibility(BaseModel):
     status: Literal["eligible", "possible", "not_eligible"]
     reasons: tuple[str, ...]
     estimate_inr: Decimal | None
+    # Some payments may not count (a fraud over several days), so the estimate is an upper bound.
+    partial: bool = False
     rule_ids: tuple[str, ...] = ("rbi2026.compensation", "rbi2026.compensation_period")
 
 
@@ -209,6 +230,35 @@ def bank_deadline(start: date, days: int) -> date:
 def is_older_rules_case(facts: CaseFacts) -> bool:
     """True for transactions before 1 Jan 2027, which stay under the older (2017) rules."""
     return regime_for(facts.transaction_date) is Regime.RBI_2017
+
+
+def later_payments_under_new_rules(facts: CaseFacts) -> bool:
+    """A fraud that began before 1 Jan 2027 and went on after it. The plan follows the older rules
+    (those of the first payment) and says that the later payments fall under the 2026 rules."""
+    return crosses_rule_change(facts.transaction_date, facts.last_transaction_date)
+
+
+class ReportingWindow(StrEnum):
+    """Where a report on a given day falls against the 5 calendar days (76M, 76T(1)(b))."""
+
+    OPEN = "open"  # within 5 days of the first payment, so of every payment
+    LATER_ONLY = "later_only"  # past the first payment's 5 days, not the last one's
+    CLOSED = "closed"  # past the last payment's 5 days
+
+
+def reporting_window(facts: CaseFacts, day: date) -> ReportingWindow:
+    """Whether a report made on `day` is within the 5 calendar days, on the looser reading.
+
+    76M counts the 5 days "from the date of its occurrence", for each transaction. We know only
+    the first and the last payment, so between their windows some payments may still count.
+    (76T(1)(b) says the same in the singular for "the fraudulent EBT(s)", so a bank may count a
+    claim's 5 days from the first payment: the compensation check says so.)
+    """
+    if day <= victim_deadline(facts.transaction_date, REPORTING_WINDOW_DAYS)[1]:
+        return ReportingWindow.OPEN
+    if day <= victim_deadline(facts.final_transaction_date, REPORTING_WINDOW_DAYS)[1]:
+        return ReportingWindow.LATER_ONLY
+    return ReportingWindow.CLOSED
 
 
 def _require_2026_regime(facts: CaseFacts) -> None:
@@ -364,11 +414,17 @@ def ombudsman_deadline(facts: CaseFacts) -> Deadline | None:
     if reported is None or facts.bank_outcome is BankOutcome.FULL_REFUND:
         return None
     covered = liability_rules_cover(facts) is not False
-    wait = (
-        max(OMBUDSMAN_MIN_WAIT_DAYS, resolution_days(facts)) if covered else OMBUDSMAN_MIN_WAIT_DAYS
+    waits = [_ombudsman_wait(facts, older=is_older_rules_case(facts))]
+    newer_rules_cover = later_payments_under_new_rules(facts) and (
+        rules_cover(facts.how_money_left, older=False) is not False
     )
-    bank_time_ends_early = reported + timedelta(days=wait - 1)
-    bank_time_ends_late = bank_deadline(reported, wait)
+    if later_payments_under_new_rules(facts):
+        # Payments under both rule sets: the bank's time differs (90 days or 45/60), so the window
+        # opens after the longer one (never too early) and `due` counts from the shorter one
+        # (never a date after the real one).
+        waits.append(_ombudsman_wait(facts, older=False))
+    bank_time_ends_early = reported + timedelta(days=min(waits) - 1)
+    bank_time_ends_late = bank_deadline(reported, max(waits))
 
     opens_on = bank_time_ends_late + timedelta(days=1)
     reply = facts.bank_replied_on
@@ -390,8 +446,21 @@ def ombudsman_deadline(facts: CaseFacts) -> Deadline | None:
             "rbios2026.when_to_file",
             "rbios2026.filing_window",
         )
-        + ((_resolution_rule(facts),) if covered else ()),
+        + ((_resolution_rule(facts),) if covered else ())
+        + (("rbi2026.resolution_time",) if newer_rules_cover else ()),
     )
+
+
+def _ombudsman_wait(facts: CaseFacts, *, older: bool) -> int:
+    """How long the bank has before the Ombudsman, for payments under the given rule set: 30 days,
+    or the RBI timeline if the liability rules cover the payment and it is longer."""
+    if rules_cover(facts.how_money_left, older) is False:
+        return OMBUDSMAN_MIN_WAIT_DAYS
+    if older:
+        days = RESOLUTION_DAYS_OLDER_RULES
+    else:
+        days = RESOLUTION_DAYS_CROSS_BORDER if facts.cross_border else RESOLUTION_DAYS_DOMESTIC
+    return max(OMBUDSMAN_MIN_WAIT_DAYS, days)
 
 
 def _bank_owned(kind: DeadlineKind, start: date, days: int, rule_ids: tuple[str, ...]) -> Deadline:
@@ -410,6 +479,8 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
     _require_2026_regime(facts)
     blockers: list[str] = []
     open_points: list[str] = []
+    partial = False  # some payments may not count
+    several = facts.over_several_days
 
     if facts.transaction_date > COMPENSATION_LAST_FRAUD_DATE:
         blockers.append("the scheme covers frauds up to one year from 1 Jan 2027")
@@ -417,6 +488,18 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
         open_points.append(
             "ask the bank whether the scheme still covers a fraud on this date: RBI counts its "
             "one year from an effective date the rules don't state"
+        )
+    elif facts.final_transaction_date > COMPENSATION_SURELY_COVERS_UNTIL:
+        partial = True
+        open_points.append(
+            "ask the bank whether the scheme covers the payments after "
+            f"{format_day(COMPENSATION_SURELY_COVERS_UNTIL)}: RBI counts its one year from an "
+            "effective date the rules don't state"
+        )
+    if facts.transaction_date <= COMPENSATION_LAST_FRAUD_DATE < facts.final_transaction_date:
+        partial = True
+        open_points.append(
+            f"payments after {format_day(COMPENSATION_LAST_FRAUD_DATE)} are outside the scheme"
         )
     if facts.gross_loss_inr > COMPENSATION_MAX_GROSS_LOSS:
         blockers.append("the gross loss is more than ₹50,000")
@@ -439,7 +522,11 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
         ("the bank", facts.reported_to_bank_on),
         ("cybercrime.gov.in or 1930", facts.reported_to_ncrp_on),
     )
+    of_last = " of the last payment" if several else ""
     for label, reported_on in channels:
+        window = reporting_window(facts, reported_on or today)
+        if window is ReportingWindow.LATER_ONLY:
+            partial = True
         if reported_on is None:
             if today <= due:
                 open_points.append(f"report to {label} by {format_day(due)}")
@@ -447,10 +534,20 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
                 open_points.append(
                     f"report to {label} today; the window may close on {format_day(latest)}"
                 )
+            elif window is ReportingWindow.LATER_ONLY:
+                open_points.append(
+                    f"report to {label} today: the first payment's 5 calendar days are over, so "
+                    "only later payments may still count, and the bank may count from the first"
+                )
             else:
-                blockers.append(f"it wasn't reported to {label} within 5 calendar days")
-        elif reported_on > latest:
-            blockers.append(f"it was reported to {label} after 5 calendar days")
+                blockers.append(f"it wasn't reported to {label} within 5 calendar days{of_last}")
+        elif window is ReportingWindow.CLOSED:
+            blockers.append(f"it was reported to {label} after 5 calendar days{of_last}")
+        elif window is ReportingWindow.LATER_ONLY:
+            open_points.append(
+                f"it was reported to {label} more than 5 calendar days after the first payment: "
+                "only later payments may count, and the bank may count from the first"
+            )
         elif reported_on > due:
             open_points.append(
                 f"it was reported to {label} on the last possible day; "
@@ -463,4 +560,5 @@ def compensation_eligibility(facts: CaseFacts, today: date) -> Eligibility:
         status="possible" if open_points else "eligible",
         reasons=tuple(open_points),
         estimate_inr=compensation_estimate(facts),
+        partial=partial,
     )

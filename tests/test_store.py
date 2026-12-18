@@ -93,6 +93,7 @@ def test_types_round_trip_including_the_banks_outcome(store):
     case_id = store.create_case()
     known = {
         "transaction_date": date(2027, 1, 3),
+        "last_transaction_date": date(2027, 1, 5),
         "gross_loss_inr": Decimal("40000.50"),
         "reported_to_bank_on": date(2027, 1, 4),
         "bank_replied_on": date(2027, 1, 20),
