@@ -109,6 +109,12 @@ def tool_lines(result: TurnResult) -> list[str]:
         args = ", ".join(f"{key}={value!r}" for key, value in record.arguments.items())
         outcome = f"error: {record.result[:120]}" if record.is_error else "ok"
         lines.append(f"  [tool] {record.name}({args}) -> {outcome}")
+    if result.masked:
+        lines.append(f"  [safety] masked in your message: {', '.join(result.masked)}")
+    for problem in result.blocked:
+        lines.append(f"  [safety] reply refused: {problem}")
+    if result.ungrounded:
+        lines.append(f"  [safety] numbers found nowhere else: {', '.join(result.ungrounded)}")
     if result.stopped != "reply":
         reason = f": {result.error}" if result.error else ""
         lines.append(f"  [stopped: {result.stopped}{reason}]")

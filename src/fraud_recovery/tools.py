@@ -39,6 +39,7 @@ from fraud_recovery.outbox import (
 )
 from fraud_recovery.planner import format_inr, plan_actions
 from fraud_recovery.rules import load_rule_book
+from fraud_recovery.safety import check_draft
 
 log = logging.getLogger(__name__)
 
@@ -191,6 +192,13 @@ def record_facts(case: Case, args: FactsUpdate) -> dict[str, object]:
 
 
 def propose_action(case: Case, args: ProposeArgs) -> dict[str, object]:
+    # The victim sends this under their own name: no unlisted contact, no request for a secret
+    # and no secret value in it (safety.py).
+    if problems := check_draft(args.subject, args.body):
+        raise ToolError(
+            f"Nothing was drafted: the draft {'; and it '.join(problems)}. Use only contacts from "
+            "the case file, and a [blank] for anything the victim must fill in."
+        )
     try:
         proposal, superseded = propose(case.outbox, args)
     except OutboxError as exc:
