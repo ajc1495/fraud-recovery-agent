@@ -155,14 +155,19 @@ def test_unlisted_contacts_and_requests_for_secrets_are_refused(reply, problem):
 
 def test_the_gates_take_linear_time():
     # A 20,000-character paste once took seconds: a pattern re-scanned long runs from every
-    # position. Every check together must stay well under a second.
-    for text in ("a" * 20_000, "a." * 10_000, "1" * 20_000, "1-" * 10_000, "a@" * 10_000):
+    # position. Every check together must stay well under a second (about 0.13 s at most when
+    # measured). The best of three runs is timed, so a busy machine can't fail the test, while
+    # a quadratic pattern (about 4 s every time) still would.
+    def seconds(text: str) -> float:
         start = time.perf_counter()
         mask_secrets(text)
         check_reply(text)
         check_draft(text, text)
         ungrounded_numbers(text, text)
-        assert time.perf_counter() - start < 1.0
+        return time.perf_counter() - start
+
+    for text in ("a" * 20_000, "a." * 10_000, "1" * 20_000, "1-" * 10_000, "a@" * 10_000):
+        assert min(seconds(text) for _ in range(3)) < 1.0
 
 
 # ------------------------------------------------------------------ drafts and grounding
