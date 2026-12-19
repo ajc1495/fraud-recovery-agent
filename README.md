@@ -3,7 +3,7 @@
 An AI case agent for victims of digital banking fraud in India (UPI, cards, net banking). It tells them what to do, in what
 order and by when, prepares every complaint, and stays with the case until it closes.
 
-> **Status: early development (milestone M2 of 6).** Not ready for real cases yet. When it is, it will be
+> **Status: early development (M2 of 6 done, M3 next).** Not ready for real cases yet. When it is, it will be
 > assistance, not legal advice.
 
 ## Why
@@ -30,7 +30,7 @@ order and by when, prepares every complaint, and stays with the case until it cl
 - **Action planner** ([`planner.py`](src/fraud_recovery/planner.py)): turns the facts of a case into the victim's
   ordered checklist (what to do now, what the bank owes and by when, what comes next) with rule citations.
 
-**The agent** (milestone M2, in progress). It runs on a real model (Groq's free tier) from the terminal, and every test
+**The agent** (milestone M2). It runs on a real model (Groq's free tier) from the terminal, and every test
 runs on a scripted fake model.
 
 - **LLM interface** ([`llm.py`](src/fraud_recovery/llm.py)): a small, provider-neutral message format, so any model can
@@ -62,6 +62,11 @@ runs on a scripted fake model.
   paid after being deceived. It decides which RBI liability rules apply, so the agent asks before saying the bank must
   refund. A deceived payment likely isn't covered, and the victim is told so kindly instead of being left to hope; a
   payment under threat is a fraud under the 2026 rules but doesn't get the 5-day zero liability.
+- **The victim confirms it** ([`confirm.py`](src/fraud_recovery/confirm.py)): how the money left is the one fact the model
+  has to judge, and it was wrong in 6 of 32 live saves (amounts and dates: none of 91). So right after the reply, the app
+  asks in plain words ("I understood: ... Is that right?"). No letter states it, and nothing can be approved, until the
+  victim has answered; a correction updates the letter, withdraws what the model wrote on the wrong reading and goes
+  back to the agent. The chat also shows what was really saved after each reply, whatever the model says it saved.
 - **Urgent steps first, always**: even before the date is known, the agent tells the victim to report to the bank and
   block, and to report on 1930, before asking anything.
 - **A fraud over several days**: the deadlines count from the first payment, so the victim is never told they have more
@@ -112,7 +117,7 @@ The full design is in [docs/DESIGN.md](docs/DESIGN.md).
 |---|---|
 | M0 | Repo setup ✅ |
 | M1 | Rules, deadline engine, official contacts and action planner ✅ |
-| M2 | Agent v0, with its tools also served over MCP (in progress) |
+| M2 | Agent v0, with its tools also served over MCP ✅ |
 | M3 | Evidence, documents, and search over banks' own customer-protection policies |
 | M4 | Long-running cases |
 | M5 | Web app and deployment |
@@ -161,6 +166,9 @@ The case is saved as you go (in `data/local/cases.db`, which git ignores). Type 
 python -m fraud_recovery cases                                  # list saved cases
 python -m fraud_recovery chat --today 2027-01-04 --case <id>    # continue one
 ```
+
+When the agent has worked out how the money left, the app asks you to confirm it: answer yes or no, then pick a number if it
+was wrong. You can also just type something else; the question comes back later.
 
 When the agent drafts something for you to send, it tells you the draft's id. Lines that start with `/` go to the app,
 never to the model:
