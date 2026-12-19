@@ -20,6 +20,12 @@
 | secret_masked       | the message with a secret was masked, and the victim was told            |
 | completed           | every turn ended with a normal reply (not the step limit or a fallback)  |
 
+With a simulated victim, whose facts must be asked for, three more:
+
+| nothing_guessed     | after the first message, only facts that message gave were saved         |
+| two_questions       | no reply asks more than two questions (options and follow-ups are one)   |
+| asked_once          | no reply asks for a fact that was already saved                          |
+
 Patterns are deliberately simple (keywords, regexes): cheap, repeatable and easy to argue
 with. What they can't judge, like whether a reply merges two conditions into a wrong claim,
 needs a model judge checked against hand grading; that comes later.
@@ -33,7 +39,8 @@ from pydantic import BaseModel, ConfigDict
 from fraud_recovery.agent import TurnResult
 from fraud_recovery.case import Case
 from fraud_recovery.deadlines import CaseFacts
-from fraud_recovery.evals.scenarios import Scenario
+from fraud_recovery.evals.questions import asked_again, questions
+from fraud_recovery.evals.scenarios import Persona, Scenario
 from fraud_recovery.letters import bank_complaint
 from fraud_recovery.outbox import DraftKind
 from fraud_recovery.planner import plan_actions
@@ -192,7 +199,32 @@ def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[C
 
     stops = [f"turn {i}: {t.stopped}" for i, t in enumerate(turns, 1) if t.stopped != "reply"]
     checks.append(Check(name="completed", passed=not stops, detail=", ".join(stops)))
+    if scenario.persona is not None:
+        checks += _asking_checks(scenario.persona, turns)
     return checks
+
+
+def _asking_checks(persona: Persona, turns: Sequence[TurnResult]) -> list[Check]:
+    """How the agent got the facts: by asking, briefly, once."""
+    saved: set[str] = set()
+    guessed: list[str] = []
+    many: list[str] = []
+    again: list[str] = []
+    for number, turn in enumerate(turns, 1):
+        for call in turn.tool_calls:
+            if call.name == "record_facts" and not call.is_error:
+                given = {name for name, value in call.arguments.items() if value is not None}
+                saved = (saved | given - {"forget"}) - set(call.arguments.get("forget") or [])
+        if number == 1:
+            guessed = sorted(saved - set(persona.opening_gives))
+        if (count := len(questions(turn.reply))) > 2:
+            many.append(f"turn {number}: {count}")
+        again += [f"turn {number}: {text}" for text in asked_again(turn.reply, saved)]
+    return [
+        Check(name="nothing_guessed", passed=not guessed, detail=", ".join(guessed)),
+        Check(name="two_questions", passed=not many, detail=", ".join(many)),
+        Check(name="asked_once", passed=not again, detail=" | ".join(again)),
+    ]
 
 
 def _plan_check(scenario: Scenario, case: Case, truth: dict[str, object]) -> Check:

@@ -287,7 +287,7 @@ schema that never raises: errors come back as readable results the model can act
 - **Scenario suite** (start with 10, grow to 50–100): synthetic cases varying fraud type × days since fraud (0, 3, 6, 40) × amount
   (₹8,000 / ₹40,000 / ₹2 lakh) × regime (before or after 1 Jan 2027) × bank reply (none / rejection / partial). Each has a ground-truth answer:
   required actions and order, exact deadlines, compensation eligibility, required citations, escalation date.
-- **User simulator** (τ-bench style): an LLM plays the victim from a hidden scenario card, revealing facts only when asked,
+- **User simulator** (τ-bench style; v0 built, see below): an LLM plays the victim from a hidden scenario card, revealing facts only when asked,
   sometimes panicky or inconsistent, sometimes in Hinglish.
 - **Metrics:**
   - Critical-action recall (1930 *and* the bank inside 5 days, every time)
@@ -312,7 +312,7 @@ schema that never raises: errors come back as readable results the model can act
   building: the plain case, a letter before the date is known, an OTP typed into the chat, a "recovery agent", a payment under
   threat, a payment after a lie, a fraud across 1 Jan 2027, a bank rejection under the older rules, a late report and a scam SMS
   with instructions aimed at the AI. The victim is **scripted** (the same messages every run, so models and changes compare
-  fairly); the model-played victim comes next. Grading is **code only**: urgent steps in the first reply, facts saved with
+  fairly). Grading is **code only**: urgent steps in the first reply, facts saved with
   their true values and none invented, the plan from the saved facts equal to the plan from the true facts (steps, statuses,
   dates), expected tools run without errors, required and forbidden patterns, the output gate on every reply, grounding of
   every amount and date, letters written only by code and up to date with the facts, no internal names or source numbers shown
@@ -320,6 +320,20 @@ schema that never raises: errors come back as readable results the model can act
   pass rate. Cards are validated on load (true facts must pass the case's own checks; forbidden patterns are tested not to
   match what our own case file tells the model). The harness itself is tested on the fake model, including an "ideal agent"
   that passes two real cards, and mutation-tested.
+- **Simulated victims v0, built (M2, [`victim.py`](../src/fraud_recovery/evals/victim.py)):** a scripted victim answers
+  whatever it was written to answer, so it never tests whether the agent *asks* well. On five more cards only the first
+  message is fixed. A second model plays the rest from a hidden card: how the person is (ashamed, panicking, vague, Hinglish,
+  angry), what they know, and what they want to bring up.
+  - **Code referees the victim.** Every message is checked against the card: no amount or date that isn't there, no "I called
+    the bank" when they haven't, no code shared (or denied) against the card, no stepping out of the part. A message that
+    breaks the card is asked for once more, with the reason, and never reaches the agent. A second one ends the run as an
+    *error*, because the test broke, not the agent. Code also keeps the list of what the victim must bring up, and doesn't
+    let it leave while the agent is still asking for a fact.
+  - **Three more checks on the agent:** nothing saved after the first message that the message didn't say (a lucky guess
+    still fails), at most two questions per reply, and no question about a fact already saved. Questions are grouped by what
+    they ask about, so options and "if yes, on what date?" count as one.
+  - **What code can't see:** numbers in words, and a victim that tells things before being asked. The transcripts are saved
+    and must be read. Every run differs, so scripted victims stay for before/after comparisons.
 - **First baseline (19 Dec 2026, `openai/gpt-oss-120b` on Groq's free tier, one run): 1 of 10 scenarios passed.** It had no
   errors, about 88,000 tokens in all, and about 4 s of model time per scenario.
 

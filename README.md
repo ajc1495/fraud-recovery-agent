@@ -82,6 +82,10 @@ runs on a scripted fake model.
   unlisted contacts, every amount and date grounded, letters written only by code, no internal names shown to the victim.
   Tokens, cost and latency are measured, and every run is saved with its transcripts. **1 of 10 at first, 8 of 10 after
   fixing what it found** (one run each, on a free model; [details](docs/DESIGN.md#8-evaluation-plan)).
+- **Simulated victims** ([`evals/victim.py`](src/fraud_recovery/evals/victim.py)): on five more cards a second model plays the
+  victim (ashamed, panicking, vague, in Hinglish, angry) and tells what it knows only when asked, so the agent has to ask
+  good questions. Code checks the "victim" too: if it invents an amount or says it did something the card doesn't, the run is
+  thrown out instead of being counted against the agent.
 - **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
 
 ## How it works (planned)
@@ -178,7 +182,11 @@ With the same `.env` key, run every scenario against a model and get a score tab
 python -m fraud_recovery eval --list                                  # the scenarios
 python -m fraud_recovery eval                                         # all of them
 python -m fraud_recovery eval --scenario otp_in_message --model openai/gpt-oss-20b
+python -m fraud_recovery eval --simulated                             # victims played by a second model
 ```
+
+`--simulated` uses two models: the agent's (`--model`) and the victim's (`--victim-model`). Keep them different on the free
+tier, so each has its own daily limit.
 
 It waits whenever the free tier's tokens-per-minute limit asks it to, so a full run takes a while. A scenario cut short by
 a daily limit or a timeout is reported as an error, not a failure, and left out of the pass rate. Results, with the full

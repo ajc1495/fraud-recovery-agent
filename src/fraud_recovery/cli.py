@@ -28,7 +28,7 @@ from pathlib import Path
 from fraud_recovery.agent import Agent, AgentConfig, TurnResult
 from fraud_recovery.case import Case
 from fraud_recovery.commands import OutboxCommands, new_draft_lines
-from fraud_recovery.config import PROVIDERS, ConfigError, make_llm
+from fraud_recovery.config import GROQ_MODELS, PROVIDERS, ConfigError, make_llm
 from fraud_recovery.deadlines import format_day
 from fraud_recovery.evals.runner import (
     EVAL_LLM_TIMEOUT_S,
@@ -158,6 +158,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--scenario", action="append", help="run only this scenario (repeat for several)"
     )
     evaluate.add_argument("--list", action="store_true", help="list the scenarios and stop")
+    evaluate.add_argument(
+        "--simulated",
+        action="store_true",
+        help="victims played by a second model from hidden cards, instead of scripted ones",
+    )
+    evaluate.add_argument(
+        "--victim-model",
+        default=GROQ_MODELS[2],
+        help="the model that plays them; another one than --model has its own free quota "
+        "(default: %(default)s)",
+    )
     evaluate.add_argument("--max-steps", type=int, default=AgentConfig.max_steps)
     evaluate.add_argument(
         "--out", default=DEFAULT_EVAL_DIR, help=f"folder for results (default: {DEFAULT_EVAL_DIR})"
@@ -242,32 +253,52 @@ def list_cases(db: str) -> int:
 
 def run_eval(args: argparse.Namespace) -> int:
     try:
-        scenarios = select(load_scenarios(), args.scenario)
+        scenarios = select(load_scenarios(simulated=args.simulated), args.scenario)
     except ScenarioError as exc:
         print(f"Setup problem: {exc}", file=sys.stderr)
         return 2
     if args.list:
         for scenario in scenarios:
-            print(f"{scenario.id:30} {len(scenario.victim)} messages  {scenario.title}")
+            persona = scenario.persona
+            size = f"up to {persona.max_messages}" if persona else len(scenario.victim)
+            print(f"{scenario.id:30} {size} messages  {scenario.title}")
         return 0
     try:
         model = make_llm(args.provider, args.model, max_wait_s=EVAL_MAX_WAIT_S)
+        victim = (
+            make_llm(args.provider, args.victim_model, max_wait_s=EVAL_MAX_WAIT_S)
+            if args.simulated
+            else None
+        )
     except ConfigError as exc:
         print(f"Setup problem: {exc}", file=sys.stderr)
         return 2
     config = AgentConfig(max_steps=args.max_steps, llm_timeout_s=EVAL_LLM_TIMEOUT_S)
     started = datetime.now(UTC)
-    print(f"Running {len(scenarios)} scenarios on {model.model}. Made-up details only.\n")
+    played = f", victims played by {victim.model}" if victim else ""
+    print(f"Running {len(scenarios)} scenarios on {model.model}{played}. Made-up details only.\n")
 
     def report_and_save(runs: list[ScenarioRun]) -> None:
         print(run_line(runs[-1]), flush=True)
-        save(runs, summarize(runs), model.model, config, Path(args.out), started)
+        save(
+            runs,
+            summarize(runs),
+            model.model,
+            config,
+            Path(args.out),
+            started,
+            victim_model=victim.model if victim else None,
+        )
 
     async def go() -> list[ScenarioRun]:
         try:
-            return await run_all(scenarios, model, config, on_done=report_and_save)
+            return await run_all(
+                scenarios, model, config, on_done=report_and_save, victim_llm=victim
+            )
         finally:
             await model.aclose()
+            if victim is not None:
+                await victim.aclose()
 
     runs = asyncio.run(go())
     print("\n" + format_summary(summarize(runs), model.model))

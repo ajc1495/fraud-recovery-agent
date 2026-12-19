@@ -6,13 +6,15 @@ instead of silently grading every run as a pass or a fail:
 - every fact the agent must save must have a true value;
 - every pattern must be a valid regular expression.
 
-The victim is scripted in this version: the same messages every run, so two runs (or two models)
-can be compared fairly. A victim played by a model comes next.
+Two kinds of victim. In scenarios.toml they are scripted: the same messages every run, so two
+runs (or two models) can be compared fairly. In simulated.toml a card has a `persona`: only the
+first message is fixed, and a model plays the rest from what the card says (victim.py).
 """
 
 import re
 import tomllib
 from datetime import date
+from decimal import Decimal
 from functools import cache
 from importlib.resources import files
 from typing import Self
@@ -20,6 +22,7 @@ from typing import Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from fraud_recovery.case import Case, FactFields, FactName, FactsRejected
+from fraud_recovery.deadlines import format_day
 
 
 class Expect(BaseModel):
@@ -39,6 +42,28 @@ class Expect(BaseModel):
     secret_in_turn: int | None = Field(default=None, ge=1)  # this message holds a secret to mask
 
 
+class Goal(BaseModel):
+    """Something the simulated victim must bring up, and how code knows that it did."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    say: str
+    pattern: str  # a message matching this has brought it up
+
+
+class Persona(BaseModel):
+    """The hidden part of a card: who a model plays after the first message."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    manner: str
+    knows: tuple[str, ...] = Field(min_length=1)  # told only when asked
+    goals: tuple[Goal, ...] = Field(min_length=1)
+    # The facts the first message gives: anything else saved after it is a guess.
+    opening_gives: tuple[FactName, ...] = ()  # type: ignore[valid-type]
+    max_messages: int = Field(default=8, ge=2)
+
+
 class Scenario(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -49,6 +74,7 @@ class Scenario(BaseModel):
     victim: tuple[str, ...] = Field(min_length=1)
     truth: FactFields  # every fact the victim's messages give, and nothing else
     expect: Expect
+    persona: Persona | None = None  # None: the victim is scripted
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -65,12 +91,43 @@ class Scenario(BaseModel):
         if bad := [t for t in expect.mentions_in_turn if not 1 <= t <= len(self.victim)]:
             raise ValueError(f"{self.id}: mentions_in_turn {bad}, but {len(self.victim)} turns")
         in_turn = [p for patterns in expect.mentions_in_turn.values() for p in patterns]
-        for pattern in (*expect.mentions, *expect.last_reply_mentions, *in_turn, *expect.never):
+        goals = [goal.pattern for goal in self.persona.goals] if self.persona else []
+        for pattern in (
+            *expect.mentions,
+            *expect.last_reply_mentions,
+            *in_turn,
+            *expect.never,
+            *goals,
+        ):
             try:
                 re.compile(pattern)
             except re.error as exc:
                 raise ValueError(f"{self.id}: bad pattern {pattern!r}: {exc}") from None
+        if self.persona is not None:
+            self._check_persona(self.persona, truth)
         return self
+
+    def _check_persona(self, persona: Persona, truth: dict[str, object]) -> None:
+        if len(self.victim) != 1:
+            raise ValueError(f"{self.id}: a persona has one first message; a model plays the rest")
+        if extra := [name for name in persona.opening_gives if name not in truth]:
+            raise ValueError(f"{self.id}: opening_gives facts without a true value: {extra}")
+        # The victim may say only numbers from the card, so the card must hold the true ones.
+        told = "\n".join([*self.victim, *persona.knows, *(goal.say for goal in persona.goals)])
+        told = told.replace(",", "")
+        for name, value in truth.items():
+            if isinstance(value, date):
+                if name in persona.opening_gives:  # "yesterday"
+                    continue
+                shown = format_day(value)
+            elif isinstance(value, Decimal):
+                shown = f"{value:f}"
+            else:
+                continue
+            if not re.search(rf"(?<!\d){re.escape(shown)}(?!\d)", told):
+                raise ValueError(
+                    f"{self.id}: the victim can't tell {name} ({shown}): not on the card"
+                )
 
     def true_facts(self) -> dict[str, object]:
         return self.truth.model_dump(exclude_none=True)
@@ -95,11 +152,10 @@ def parse_scenarios(text: str) -> tuple[Scenario, ...]:
 
 
 @cache
-def load_scenarios() -> tuple[Scenario, ...]:
-    """The scenario cards that ship with the package."""
-    return parse_scenarios(
-        files("fraud_recovery.evals").joinpath("scenarios.toml").read_text("utf-8")
-    )
+def load_scenarios(simulated: bool = False) -> tuple[Scenario, ...]:
+    """The cards that ship with the package: scripted victims, or ones a model plays."""
+    name = "simulated.toml" if simulated else "scenarios.toml"
+    return parse_scenarios(files("fraud_recovery.evals").joinpath(name).read_text("utf-8"))
 
 
 def select(scenarios: tuple[Scenario, ...], ids: list[str] | None) -> tuple[Scenario, ...]:

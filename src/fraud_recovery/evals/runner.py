@@ -2,13 +2,13 @@
 
 Each scenario gets a fresh case and the same agent the chat uses (same tools, same safety
 gates, same prompt), with "today" fixed to the scenario's day. The victim's messages go in one
-turn at a time. Every model call is logged through `LoggedLLM`, so tokens, cost and latency are
-measured, not estimated. Time spent waiting for a rate limit is counted apart: it measures the
-free tier, not the model.
+turn at a time, from a script or from a second model playing a card (victim.py). Every model
+call is logged through `LoggedLLM`, so tokens, cost and latency are measured, not estimated.
+Time spent waiting for a rate limit is counted apart: it measures the free tier, not the model.
 
 A turn that ends because the model couldn't be reached (a rate limit, a timeout) makes the
 scenario an **error**, not a failure: it says nothing about the agent, so it is left out of the
-pass rates and can simply be run again.
+pass rates and can simply be run again. So does a simulated victim that breaks its card.
 """
 
 import json
@@ -25,7 +25,8 @@ from fraud_recovery.agent import Agent, AgentConfig, ToolCallRecord, TurnResult
 from fraud_recovery.case import Case
 from fraud_recovery.evals.grading import Check, grade
 from fraud_recovery.evals.scenarios import Scenario
-from fraud_recovery.llm import LLM, Message
+from fraud_recovery.evals.victim import ScriptedVictim, SimulatedVictim, Victim, VictimError
+from fraud_recovery.llm import LLM, LLMError, Message
 from fraud_recovery.llm_log import LLMCall, LoggedLLM, Prices
 from fraud_recovery.tools import default_registry
 
@@ -77,6 +78,11 @@ class Metrics(BaseModel):
     masked_turns: int = 0
     gate_refusals: int = 0  # replies the output gate refused (each gets one retry)
     fallbacks: int = 0  # turns that ended in code's safe reply after a second refusal
+    # The model playing the victim, counted apart from the agent.
+    victim_calls: int = 0
+    victim_tokens: int = 0
+    victim_cost_usd: float = 0.0
+    victim_retries: int = 0  # messages that broke the card and were asked for again
 
 
 class ScenarioRun(BaseModel):
@@ -100,31 +106,60 @@ async def run_scenario(
     llm: LLM,
     config: AgentConfig | None = None,
     prices: Prices | None = None,
+    victim_llm: LLM | None = None,
+    victim_prices: Prices | None = None,
 ) -> ScenarioRun:
     """Play the scenario's victim against the agent and grade the result."""
+    config = config or AgentConfig()
+    victim_calls: list[LLMCall] = []
+    victim: Victim = ScriptedVictim(scenario)
+    if scenario.persona is not None:
+        if victim_llm is None:
+            raise ValueError(f"{scenario.id} needs a model to play the victim")
+        player = LoggedLLM(victim_llm, victim_calls.append, victim_prices or Prices())
+        victim = SimulatedVictim(scenario, player, config.llm_timeout_s)
     calls: list[LLMCall] = []
     logged = LoggedLLM(llm, calls.append, prices or Prices())
-    agent = Agent(logged, default_registry(), config or AgentConfig())
+    agent = Agent(logged, default_registry(), config)
     case = Case(today=scenario.today)
     history: list[Message] = []
     results: list[TurnResult] = []
     turns: list[Turn] = []
     error = None
-    for number, text in enumerate(scenario.victim, 1):
+    text: str | None = scenario.victim[0]
+    while text is not None:
+        drafts = {draft.id for draft in case.outbox}
         result = await agent.run_turn(case, history, text)
         results.append(result)
         turns.append(Turn.of(text, result))
         history = list(result.messages)
         if result.stopped == "llm_error":
-            error = f"turn {number}: {result.error}"
+            error = f"turn {len(turns)}: {result.error}"
             break
+        try:
+            text = await victim.answer(
+                result.reply, new_draft=any(draft.id not in drafts for draft in case.outbox)
+            )
+        except (VictimError, LLMError, TimeoutError) as exc:
+            reason = str(exc) or f"no answer within {config.llm_timeout_s:g} s"
+            error = f"turn {len(turns)}: the simulated victim: {reason}"
+            break
+    if error is None and (missing := victim.not_said()):
+        error = f"the simulated victim never got to: {'; '.join(missing)}"
     checks = () if error else tuple(grade(scenario, case, results))
     status: Status = "error" if error else "pass" if all(c.passed for c in checks) else "fail"
     return ScenarioRun(
         scenario=scenario.id,
         status=status,
         checks=checks,
-        metrics=_metrics(calls, results),
+        metrics=_metrics(calls, results).model_copy(
+            update={
+                "victim_calls": len(victim_calls),
+                "victim_tokens": sum(c.input_tokens + c.output_tokens for c in victim_calls),
+                "victim_cost_usd": sum(c.cost_usd for c in victim_calls),
+                "victim_retries": victim.retries if isinstance(victim, SimulatedVictim) else 0,
+            }
+        ),
         turns=tuple(turns),
         final_facts={name: str(getattr(v, "value", v)) for name, v in case.known.items()},
         error=error,
@@ -162,6 +197,8 @@ async def run_all(
     config: AgentConfig | None = None,
     prices: Prices | None = None,
     on_done: Callable[[list[ScenarioRun]], None] | None = None,
+    victim_llm: LLM | None = None,
+    victim_prices: Prices | None = None,
 ) -> list[ScenarioRun]:
     """One scenario after another (a free tier's rate limit makes parallel runs pointless).
 
@@ -170,7 +207,7 @@ async def run_all(
     """
     runs: list[ScenarioRun] = []
     for scenario in scenarios:
-        runs.append(await run_scenario(scenario, llm, config, prices))
+        runs.append(await run_scenario(scenario, llm, config, prices, victim_llm, victim_prices))
         if on_done is not None:
             on_done(runs)
     return runs
@@ -275,6 +312,11 @@ def format_summary(summary: Summary, model: str) -> str:
             f"Per scenario:          {t.model_calls / n:.1f} calls, "
             f"${t.cost_usd / n:.4f}, {t.latency_ms / 1000 / n:.1f} s"
         )
+    if t.victim_calls:
+        lines.append(
+            f"Playing the victims:   {t.victim_calls} calls, {t.victim_tokens:,} tokens, "
+            f"${t.victim_cost_usd:.4f}, {t.victim_retries} messages asked for again"
+        )
     return "\n".join(lines)
 
 
@@ -285,13 +327,16 @@ def save(
     config: AgentConfig,
     out_dir: Path,
     started: datetime,
+    victim_model: str | None = None,
 ) -> Path:
     """Write the whole run (transcripts included) as one JSON file, and return its path."""
     out_dir.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^A-Za-z0-9.-]+", "-", model).strip("-")
-    path = out_dir / f"{started.astimezone(UTC):%Y%m%d-%H%M%S}-{slug}.json"
+    kind = "-simulated" if victim_model else ""
+    path = out_dir / f"{started.astimezone(UTC):%Y%m%d-%H%M%S}-{slug}{kind}.json"
     data = {
         "model": model,
+        "victim_model": victim_model,  # None: scripted victims
         "started_at": started.isoformat(),
         "agent_config": asdict(config),
         "summary": summary.model_dump(mode="json"),
