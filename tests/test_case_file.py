@@ -60,14 +60,35 @@ def test_contacts_come_from_the_allowlist():
 
 def test_every_source_reference_is_listed_with_its_real_citation():
     text = render_case_file(story_case())
-    listed = dict(re.findall(r"^\[(\d+)\] (.+)$", text, flags=re.MULTILINE))
-    used = set(re.findall(r"\[(\d+)\]", "\n".join(re.findall(r"Sources: (.*)", text))))
-    assert used == set(listed)
+    listed = re.findall(r"^- (.+)$", text.split("\nSources. ")[1], flags=re.MULTILINE)
     rules = load_rule_book()
-    citations = {f"{rules.citation(c.id)}: {c.title}" for c in rules.cards.values()}
-    assert set(listed.values()) <= citations
+    cited = {f"{rules.citation(c.id)}: {c.title}": rules.part(c.id) for c in rules.cards.values()}
+    assert set(listed) <= set(cited) and len(listed) == len(set(listed))
+    used = {part for line in re.findall(r"   Sources: (.*)", text) for part in line.split("; ")}
+    assert used == {cited[line] for line in listed}
     # The title says what each paragraph is about (76U was cited for the 5-day payment, twice).
-    assert any("76U: How long the compensation scheme runs" in v for v in listed.values())
+    assert any("76U: How long the compensation scheme runs" in v for v in listed)
+    # Seen live: the model copied source numbers ("[1]") into replies.
+    assert not re.search(r"\[\d+\]", text)
+
+
+def test_a_step_names_each_paragraph_once():
+    """Several rule cards can come from one paragraph: the Ombudsman step uses three from Q17."""
+    case = Case(today=date(2027, 2, 10))
+    case.record(
+        {
+            "transaction_date": "2026-11-10",
+            "gross_loss_inr": 25000,
+            "reported_to_bank_on": "2026-11-10",
+            "bank_replied_on": "2027-01-20",
+            "bank_outcome": "rejected",
+        }
+    )
+    lines = re.findall(r"   Sources: (.*)", render_case_file(case))
+    assert any("; Q17; " in line for line in lines)
+    for line in lines:
+        parts = line.split("; ")
+        assert len(parts) == len(set(parts)), line
 
 
 def test_done_steps_are_short_and_facts_keep_a_fixed_order():
