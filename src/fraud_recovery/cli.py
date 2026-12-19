@@ -4,6 +4,8 @@
     python -m fraud_recovery chat --today 2027-01-04 --model openai/gpt-oss-20b
     python -m fraud_recovery chat --today 2027-01-04 --case 3f9c2a1b7d4e   (continue a case)
     python -m fraud_recovery cases                                         (list saved cases)
+    python -m fraud_recovery eval --list                                   (the eval scenarios)
+    python -m fraud_recovery eval --model openai/gpt-oss-20b               (run the evaluation)
 
 In the chat, lines starting with "/" are commands for the app, not messages to the agent:
 /outbox, /show, /approve and the rest let the victim read and approve the drafts the agent
@@ -20,13 +22,25 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Callable, Sequence
-from datetime import date, datetime
+from datetime import UTC, date, datetime
+from pathlib import Path
 
 from fraud_recovery.agent import Agent, AgentConfig, TurnResult
 from fraud_recovery.case import Case
 from fraud_recovery.commands import OutboxCommands, new_draft_lines
 from fraud_recovery.config import PROVIDERS, ConfigError, make_llm
 from fraud_recovery.deadlines import format_day
+from fraud_recovery.evals.runner import (
+    EVAL_LLM_TIMEOUT_S,
+    EVAL_MAX_WAIT_S,
+    ScenarioRun,
+    format_summary,
+    run_all,
+    run_line,
+    save,
+    summarize,
+)
+from fraud_recovery.evals.scenarios import ScenarioError, load_scenarios, select
 from fraud_recovery.llm import Message, Usage
 from fraud_recovery.llm_log import LoggedLLM
 from fraud_recovery.regime import IST
@@ -34,6 +48,7 @@ from fraud_recovery.store import CaseNotFound, CaseStore
 from fraud_recovery.tools import default_registry
 
 DEFAULT_DB = "data/local/cases.db"
+DEFAULT_EVAL_DIR = "data/local/evals"
 
 EXIT_WORDS = frozenset({"exit", "quit", "bye"})
 
@@ -136,6 +151,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     talk.add_argument("--db", default=DEFAULT_DB, help=f"SQLite file (default: {DEFAULT_DB})")
     listing = commands.add_parser("cases", help="list the saved cases")
     listing.add_argument("--db", default=DEFAULT_DB, help=f"SQLite file (default: {DEFAULT_DB})")
+    evaluate = commands.add_parser("eval", help="run the evaluation scenarios against a model")
+    evaluate.add_argument("--provider", default="groq", choices=sorted(PROVIDERS))
+    evaluate.add_argument("--model", help="the provider's model name (default: its default model)")
+    evaluate.add_argument(
+        "--scenario", action="append", help="run only this scenario (repeat for several)"
+    )
+    evaluate.add_argument("--list", action="store_true", help="list the scenarios and stop")
+    evaluate.add_argument("--max-steps", type=int, default=AgentConfig.max_steps)
+    evaluate.add_argument(
+        "--out", default=DEFAULT_EVAL_DIR, help=f"folder for results (default: {DEFAULT_EVAL_DIR})"
+    )
     return parser.parse_args(argv)
 
 
@@ -145,6 +171,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.command == "cases":
         return list_cases(args.db)
+    if args.command == "eval":
+        return run_eval(args)
     try:
         model = make_llm(args.provider, args.model)
     except ConfigError as exc:
@@ -209,4 +237,39 @@ def list_cases(db: str) -> int:
             f"{summary.id}  updated {summary.updated_at}  "
             f"{summary.facts} facts, {summary.messages} messages"
         )
+    return 0
+
+
+def run_eval(args: argparse.Namespace) -> int:
+    try:
+        scenarios = select(load_scenarios(), args.scenario)
+    except ScenarioError as exc:
+        print(f"Setup problem: {exc}", file=sys.stderr)
+        return 2
+    if args.list:
+        for scenario in scenarios:
+            print(f"{scenario.id:30} {len(scenario.victim)} messages  {scenario.title}")
+        return 0
+    try:
+        model = make_llm(args.provider, args.model, max_wait_s=EVAL_MAX_WAIT_S)
+    except ConfigError as exc:
+        print(f"Setup problem: {exc}", file=sys.stderr)
+        return 2
+    config = AgentConfig(max_steps=args.max_steps, llm_timeout_s=EVAL_LLM_TIMEOUT_S)
+    started = datetime.now(UTC)
+    print(f"Running {len(scenarios)} scenarios on {model.model}. Made-up details only.\n")
+
+    def report_and_save(runs: list[ScenarioRun]) -> None:
+        print(run_line(runs[-1]), flush=True)
+        save(runs, summarize(runs), model.model, config, Path(args.out), started)
+
+    async def go() -> list[ScenarioRun]:
+        try:
+            return await run_all(scenarios, model, config, on_done=report_and_save)
+        finally:
+            await model.aclose()
+
+    runs = asyncio.run(go())
+    print("\n" + format_summary(summarize(runs), model.model))
+    print(f"\nSaved with the full transcripts in {args.out}")
     return 0

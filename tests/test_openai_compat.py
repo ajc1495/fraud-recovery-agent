@@ -205,6 +205,21 @@ def test_a_long_wait_such_as_a_daily_limit_becomes_an_error():
     assert sleeps == [] and len(sent) == 1
 
 
+def test_the_longest_wait_can_be_raised_and_waiting_is_reported():
+    """The evaluation sits out a tokens-per-minute limit; its waits aren't the model's latency."""
+    llm, _, sleeps = make(failure(429, retry_after=24), CONNECT_ERROR, completion(content="ok"))
+    llm.max_wait_s = 65.0
+    response = complete(llm)
+    assert sleeps[0] == 24.0 and len(sleeps) == 2
+    assert response.waited_s == sum(sleeps)
+    llm, _, _ = make(completion(content="ok"))
+    assert complete(llm).waited_s == 0.0
+    llm, _, sleeps = make(failure(429, retry_after=864))
+    llm.max_wait_s = 65.0
+    with pytest.raises(LLMError, match="864 s"):  # a daily limit still ends it
+        complete(llm)
+
+
 def test_server_errors_back_off_then_give_up():
     llm, sent, sleeps = make(*[failure(503)] * 4)
     with pytest.raises(LLMError, match="503"):

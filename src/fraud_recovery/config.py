@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from dotenv import find_dotenv, load_dotenv
 
-from fraud_recovery.openai_compat import OpenAICompatibleLLM
+from fraud_recovery.openai_compat import MAX_WAIT_S, OpenAICompatibleLLM
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,9 @@ class ConfigError(Exception):
     """The setup is incomplete, e.g. a missing key. The message says how to fix it."""
 
 
-def make_llm(provider: str = "groq", model: str | None = None) -> OpenAICompatibleLLM:
+def make_llm(
+    provider: str = "groq", model: str | None = None, max_wait_s: float = MAX_WAIT_S
+) -> OpenAICompatibleLLM:
     if provider not in PROVIDERS:
         raise ConfigError(f"unknown provider {provider!r}; choose from {', '.join(PROVIDERS)}")
     settings = PROVIDERS[provider]
@@ -53,5 +55,8 @@ def make_llm(provider: str = "groq", model: str | None = None) -> OpenAICompatib
             f"it in a .env file as {settings.key_variable}=..."
         )
     return OpenAICompatibleLLM(
-        base_url=settings.base_url, api_key=api_key, model=model or settings.default_model
+        base_url=settings.base_url,
+        api_key=api_key,
+        model=model or settings.default_model,
+        max_wait_s=max_wait_s,
     )

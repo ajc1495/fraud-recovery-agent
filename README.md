@@ -75,6 +75,13 @@ runs on a scripted fake model.
 - **MCP server** ([`mcp_server.py`](src/fraud_recovery/mcp_server.py)): the deterministic core as tools any MCP client can
   use (Claude Desktop, Claude Code, another agent): the dated checklist, the compensation check, rule search, official
   contacts and the bank complaint letter. It is read-only and keeps nothing: the facts come with each call (see below).
+- **Evaluation harness** ([`evals/`](src/fraud_recovery/evals)): ten scenario cards, each from a problem found while
+  building (a live failure, a review finding or a safety rule), with a scripted victim and the true facts. The runner plays
+  them through the real agent and safety gates; code grades each run: urgent steps first, facts saved right (none invented),
+  the plan from the saved facts equal to the plan from the true ones, the expected tools run, no forbidden promises, no
+  unlisted contacts, every amount and date grounded, letters written only by code, no internal names shown to the victim.
+  Tokens, cost and latency are measured, and every run is saved with its transcripts. **First baseline: 1 of 10** on a free
+  model ([details](docs/DESIGN.md#8-evaluation-plan)); fixing what it found comes next.
 - **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
 
 ## How it works (planned)
@@ -162,6 +169,20 @@ never to the model:
 
 Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about
 100 requests a day; switch with `--model openai/gpt-oss-20b` or `--model qwen/qwen3.8-27b` when one runs out.
+
+### Run the evaluation
+
+With the same `.env` key, run every scenario against a model and get a score table (made-up details only):
+
+```powershell
+python -m fraud_recovery eval --list                                  # the scenarios
+python -m fraud_recovery eval                                         # all of them
+python -m fraud_recovery eval --scenario otp_in_message --model openai/gpt-oss-20b
+```
+
+It waits whenever the free tier's tokens-per-minute limit asks it to, so a full run takes a while. A scenario cut short by
+a daily limit or a timeout is reported as an error, not a failure, and left out of the pass rate. Results, with the full
+transcripts, are saved after every scenario in `data/local/evals/` (gitignored).
 
 ### Use it from Claude Desktop, Claude Code or any MCP client
 

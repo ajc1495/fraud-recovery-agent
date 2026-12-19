@@ -11,6 +11,7 @@ from fraud_recovery.agent import Agent
 from fraud_recovery.case import Case
 from fraud_recovery.config import PROVIDERS, ConfigError, make_llm
 from fraud_recovery.llm import AssistantMessage, FakeLLM, LLMError, ToolCall, UserMessage
+from fraud_recovery.openai_compat import MAX_WAIT_S
 from fraud_recovery.store import CaseStore
 from fraud_recovery.tools import default_registry
 
@@ -90,6 +91,8 @@ def test_make_llm_reads_the_key_from_a_dotenv_file(no_key):
     assert llm.model == PROVIDERS["groq"].default_model
     assert llm.base_url == "https://api.groq.com/openai/v1"
     assert make_llm("groq", "openai/gpt-oss-20b").model == "openai/gpt-oss-20b"
+    assert make_llm("groq").max_wait_s == MAX_WAIT_S
+    assert make_llm("groq", max_wait_s=65.0).max_wait_s == 65.0
 
 
 def test_make_llm_refuses_unknown_providers():

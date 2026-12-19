@@ -19,12 +19,17 @@ for the victim to send.
 **Grounding** (`ungrounded_numbers`), logged only for now: amounts and dates in a reply that
 appear nowhere in the case file or the conversation.
 
+**Formatting** is looked through, in both directions. WhatsApp and Markdown put marks around text
+("my OTP is *482913*", "_evil.com_"), and models write look-alike characters (a non-breaking
+hyphen in a phone number). The checks read the text as a person sees it, without those.
+
 Everything here is plain pattern matching, on purpose: fast, free, testable, and it can't be
 talked out of a rule the way a model judge could. It errs towards masking and blocking; the
 cost of a false alarm is a rewritten reply, the cost of a miss is a victim's money.
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -35,6 +40,27 @@ INPUT_NOTICE = (
     "Never share an OTP, PIN, CVV, password or full card number with anyone, including this "
     "app. I removed it from your message."
 )
+
+# ------------------------------------------------------------------ the text as a person sees it
+
+# Marks that only format: * ~ ` anywhere, and _ at the edge of a word ("_evil.com_"), not inside
+# one ("first_name").
+_MARKS = re.compile(r"[*~`]|(?<![^\W_])_|_(?![^\W_])")
+_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"
+_SPACES = "\u00a0\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u3000"
+_INVISIBLE = "\u200b\u200c\u200d\u2060\ufeff"
+_LOOKALIKES = dict.fromkeys(map(ord, _DASHES), "-") | dict.fromkeys(map(ord, _SPACES), " ")
+
+
+def plain_text(text: str) -> str:
+    """The text without formatting marks or invisible characters, with plain dashes and spaces."""
+    return _MARKS.sub("", text.translate(_LOOKALIKES | dict.fromkeys(map(ord, _INVISIBLE))))
+
+
+def _spaced(text: str) -> str:
+    """Like `plain_text`, but each mark becomes a space, so positions match the original text."""
+    return _MARKS.sub(" ", text.translate(_LOOKALIKES | dict.fromkeys(map(ord, _INVISIBLE), " ")))
+
 
 # ------------------------------------------------------------------ input gate
 
@@ -49,16 +75,18 @@ _SECRET_NUMBER_WORD = (
 _PASSWORD_WORD = r"(?:passwords?|passcodes?|passwd|पासवर्ड)"
 # Words that may sit between a keyword and its value: "my OTP that I shared was 482913".
 _GLUE = (
-    r"(?:is|was|were|are|my|the|a|an|number|no|code|i|got|received|entered|shared|gave|given|"
+    r"(?:is|was|were|are|my|your|the|a|an|number|no|code|i|got|received|entered|shared|gave|given|"
     r"told|sent|them|him|her|it|as|of|which|that|he|she|they|asked|said|me|you|to|with|caller|"
-    r"fraudster|scammer)"
+    r"fraudster|scammer|"
+    r"hai|tha|mera|meri|ka|ki|ko|ye|yeh|wo|woh|ne|maine|usne|unhone|aaya|diya|bataya)"  # Hinglish
 )
 _SEP = r"[\s:=#\-–\"'()]*"
 _GAP = rf"{_SEP}(?:{_GLUE}\b{_SEP}){{0,4}}"
 # A secret number: 3 to 8 digits, not part of a longer number, a decimal or a date. After a
 # keyword a dash is a separator ("MPIN-123456"); before one, it may end a date ("12-03-2027").
-# A comma ends it only as punctuation: "4829, and then" yes, "1,50,000" no.
-_DIGITS = r"\d{3,8}(?!\d|[.,/-]\d)"
+# A comma ends it only as punctuation: "4829, and then" yes, "1,50,000" no. Some messages split a
+# 6-digit code in two: "482 913".
+_DIGITS = r"(?:\d{3}[ -]\d{3}|\d{3,8})(?!\d|[.,/-]\d)"
 _SECRET_DIGITS_AFTER_WORD = rf"(?<![\d.,/]){_DIGITS}"
 _SECRET_DIGITS_BEFORE_WORD = rf"(?<![\d.,/-]){_DIGITS}"
 _AMOUNT_AFTER = re.compile(
@@ -73,6 +101,30 @@ _KEYWORD_FIRST = re.compile(
 _NUMBER_FIRST = re.compile(
     rf"(?P<secret>{_SECRET_DIGITS_BEFORE_WORD}){_SEP}(?:{_GLUE}\b{_SEP}){{0,3}}"
     rf"{_SECRET_NUMBER_WORD}(?!\w)",
+    re.IGNORECASE,
+)
+# How banks word their SMS. The code comes first ("482913 is your HDFC Bank OTP"), or last, after
+# what it is for ("OTP for txn of INR 9,500.00 at AMAZON is 482913"). The second stays within a
+# sentence, and stops at words a victim would use for something else ("OTP for KYC, and the
+# amount is 9500", "... my complaint number is 4829").
+_CODE_IS_YOUR = re.compile(
+    rf"(?P<secret>{_SECRET_DIGITS_BEFORE_WORD})\s+(?:is|as)\s+"
+    rf"(?:your\s+(?:[\w.&-]+\s+){{0,3}}|(?:the|an?)\s+(?:\w+\s+)?|secret\s+)?"
+    rf"{_SECRET_NUMBER_WORD}(?!\w)",
+    re.IGNORECASE,
+)
+_CODE_FOR_IS = re.compile(
+    rf"(?<!\w){_SECRET_NUMBER_WORD}(?!\w)\s+(?:for|to)\b"
+    # Up to 20 words, none of them a stop word, and none ending the sentence.
+    r"(?:\s+(?!(?:and|but|i|he|she|they|number|complaint|reference|ticket|loss|lost|total|balance)\b"
+    r"|(?:amount|account|no|id)\.?\s+is\b)\S{1,40}(?!(?<=[.!?])\s+\D)){0,20}?"
+    rf"\s+is\b{_SEP}(?P<secret>{_SECRET_DIGITS_AFTER_WORD})",
+    re.IGNORECASE,
+)
+# "On 3 January 2027 I gave the OTP", "in 2026": a year, which the deadlines need.
+_YEAR = re.compile(r"(?:19|20)\d\d")
+_YEAR_BEFORE = re.compile(
+    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,.-]*$|\b(?:in|since|year)\s+$",
     re.IGNORECASE,
 )
 # A password: any token with a digit in it ("Abc@1234"), right after the keyword.
@@ -108,43 +160,76 @@ def luhn_ok(digits: str) -> bool:
 
 
 def mask_secrets(text: str) -> Screened:
-    """The message with OTPs, PINs, CVVs, passwords and card numbers replaced by markers."""
+    """The message with OTPs, PINs, CVVs, passwords and card numbers replaced by markers.
+
+    Two passes: over the text as typed, then over it with formatting blanked out. Both are
+    needed: "password: Abc*1234" only reads as one password as typed, and "_482913_ is my OTP"
+    only reads as a number without the marks.
+    """
     removed: list[str] = []
-
-    def card(match: re.Match[str]) -> str:
-        digits = re.sub(r"\D", "", match.group())
-        if not luhn_ok(digits):
-            return match.group()  # an account number, say: not a card, so keep it
-        removed.append("card number")
-        return f"[card number ending {digits[-4:]} removed]"
-
-    text = _CARD.sub(card, text)
-    for kind, pattern in (
-        ("password", _PASSWORD),
-        ("OTP or PIN", _KEYWORD_FIRST),
-        ("OTP or PIN", _NUMBER_FIRST),
-    ):
-        text = _replace_secrets(pattern, text, kind, removed)
+    for view in (str, _spaced):
+        text = _replace(_CARD, text, view, removed, _card_marker)
+        for kind, pattern in (
+            ("password", _PASSWORD),
+            ("OTP or PIN", _KEYWORD_FIRST),
+            ("OTP or PIN", _NUMBER_FIRST),
+            ("OTP or PIN", _CODE_IS_YOUR),
+            ("OTP or PIN", _CODE_FOR_IS),
+        ):
+            text = _replace(pattern, text, view, removed, _secret_marker(kind))
     return Screened(text=text, removed=tuple(dict.fromkeys(removed)))
 
 
-def _replace_secrets(pattern: re.Pattern[str], text: str, kind: str, removed: list[str]) -> str:
+# What to put in place of a match: (its span, the marker, the kind of secret), or None to keep it.
+_Marker = Callable[[re.Match[str]], tuple[tuple[int, int], str, str] | None]
+
+
+def _replace(
+    pattern: re.Pattern[str],
+    text: str,
+    view: Callable[[str], str],
+    removed: list[str],
+    marker: _Marker,
+) -> str:
+    """Find the pattern in a same-length view of the text, and cut the matches out of the text."""
     out, last = [], 0
-    for match in pattern.finditer(text):
-        start, end = match.span("secret")
-        if _is_amount(text, start, end):
-            continue  # "OTP for ₹5000", "PIN 5000 rupees": an amount, not a secret
-        out.append(text[last:start])
-        out.append(SECRET_MARK)
+    for match in pattern.finditer(view(text)):
+        if (found := marker(match)) is None:
+            continue
+        (start, end), mark, kind = found
+        out += [text[last:start], mark]
         last = end
         removed.append(kind)
-    out.append(text[last:])
-    return "".join(out)
+    return "".join([*out, text[last:]])
+
+
+def _card_marker(match: re.Match[str]) -> tuple[tuple[int, int], str, str] | None:
+    digits = re.sub(r"\D", "", match.group())
+    if not luhn_ok(digits):
+        return None  # an account number, say: not a card, so keep it
+    return match.span(), f"[card number ending {digits[-4:]} removed]", "card number"
+
+
+def _secret_marker(kind: str) -> _Marker:
+    def marker(match: re.Match[str]) -> tuple[tuple[int, int], str, str] | None:
+        span = match.span("secret")
+        if _is_amount(match.string, *span):
+            return None  # "OTP for ₹5000", "PIN 5000 rupees": an amount, not a secret
+        if _is_year(match.string, *span):
+            return None
+        return span, SECRET_MARK, kind
+
+    return marker
 
 
 def _is_amount(text: str, start: int, end: int) -> bool:
     before = text[max(0, start - 6) : start]
     return bool(_AMOUNT_BEFORE.search(before) or _AMOUNT_AFTER.match(text, end))
+
+
+def _is_year(text: str, start: int, end: int) -> bool:
+    before = text[max(0, start - 14) : start]
+    return bool(_YEAR.fullmatch(text, start, end) and _YEAR_BEFORE.search(before))
 
 
 # ------------------------------------------------------------------ output gate
@@ -154,12 +239,13 @@ def _is_amount(text: str, start: int, end: int) -> bool:
 _EMAIL = re.compile(
     r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"
 )
-_URL = re.compile(r"(?:https?://|www\.)[^\s<>\"]+", re.IGNORECASE)
+# Stops at "](", so a Markdown link "[https://a](https://b)" is read as its two links.
+_URL = re.compile(r"(?:https?://|www\.)(?:(?!\]\()[^\s<>\"])+", re.IGNORECASE)
 _DOMAIN = re.compile(
     r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?![\w-])(?:/[^\s<>\"]*)?",
     re.IGNORECASE,
 )
-_TRAILING = ".,;:!?)]}'\""
+_TRAILING = ".,;:!?)]}'\"\u2019\u201d\u2026\u0964"  # the last is the Hindi full stop
 # Phone numbers by shape: Indian mobiles, toll-free 1800/1860, landlines with an STD code.
 _PHONE_SHAPES = re.compile(
     r"(?<![\w+])(?:"
@@ -168,14 +254,14 @@ _PHONE_SHAPES = re.compile(
     r"|0\d{2,4}[\s-]\d{6,8}"
     r")(?!\d)"
 )
-# Any number after a word that offers it as a phone number: "call 112", "helpline 155260".
+# Any number after a word that offers it as a phone number: "call 112", "helpline 155260". It
+# ends before opening hours and the next line: "call 1930 24x7" offers 1930.
 _PHONE_AFTER_WORD = re.compile(
     r"\b(?:call|calling|dial|ring|phone|helpline|hotline|whatsapp|toll[- ]free)\b"
-    r"[^\d\n.]{0,20}?(?<![A-Za-z])(?P<number>\+?\d[\d\s-]{1,14}\d)(?![\d,])",
+    r"[^\d\n.]{0,20}?(?<![A-Za-z])(?P<number>\+?\d(?:(?!24\s?[x×/]\s?7)[\d \t-]){1,14}\d)(?![\d,])",
     re.IGNORECASE,
 )
-
-_YEAR = re.compile(r"(?:19|20)\d\d")
+_SPACED_DASH = re.compile(r"\s-\s")
 
 _SECRET_THING = (
     r"(?:otps?|one[- ]time password|m-?pins?|pins?(?![- ]?code)|cvv|cvc|passwords?|passcodes?|"
@@ -201,8 +287,17 @@ _SENTENCE = re.compile(r"[^.!?\n]+[.!?]*")
 
 
 def check_reply(text: str) -> list[str]:
-    """What is wrong with a reply, in words the model can act on; empty if it may be shown."""
-    return _unlisted_contacts(text) + _secret_requests(text)
+    """What is wrong with a reply, in words the model can act on; empty if it may be shown.
+
+    Checked without formatting marks, then with them as spaces: "_evil.com_" and
+    "cybercrime.gov.in**.evil.com**" show in the first, numbers run together by a mark in the
+    second.
+    """
+    for view in (plain_text, _spaced):
+        shown = view(text)
+        if problems := _unlisted_contacts(shown) + _secret_requests(shown):
+            return problems
+    return []
 
 
 def check_draft(subject: str, body: str) -> list[str]:
@@ -240,7 +335,8 @@ def _unlisted_contacts(text: str) -> list[str]:
         for m in _PHONE_AFTER_WORD.finditer(text)
         if not _is_amount(text, *m.span("number")) and not _YEAR.fullmatch(m.group("number"))
     ]
-    for number in dict.fromkeys(n.strip() for n in numbers):
+    # "1930 - 2 minutes is enough": a dash with spaces around it ends the number.
+    for number in dict.fromkeys(_SPACED_DASH.split(n.strip())[0] for n in numbers):
         if not listed(number, ContactKind.PHONE):
             problems.append(f"gives a phone number that isn't an official contact ({number})")
     return problems
@@ -269,6 +365,7 @@ _DAY = re.compile(
 def ungrounded_numbers(reply: str, sources: str) -> list[str]:
     """Amounts and dates in the reply that appear nowhere in `sources` (the case file and the
     conversation). Logged for the evaluation; v0 doesn't block on them."""
+    reply, sources = plain_text(reply), plain_text(sources)
     known_amounts = {_to_decimal(m) for m in _PLAIN_NUMBER.findall(sources)} - {None}
     known_days = _days(sources)
     found = []

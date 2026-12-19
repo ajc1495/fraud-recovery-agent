@@ -305,6 +305,37 @@ schema that never raises: errors come back as readable results the model can act
   safety block…). The write-up reports how often each cause happens and what we changed because of it.
 - **Baseline:** the same model as a plain chatbot (no tools, no rules KB, no state machine). The gap between the two is the headline result.
 - **Regression:** a small, fast subset runs on every change.
+- **v0, built (M2, [`evals/`](../src/fraud_recovery/evals)):** ten scenario cards (TOML), each seeded from a problem found while
+  building: the plain case, a letter before the date is known, an OTP typed into the chat, a "recovery agent", a payment under
+  threat, a payment after a lie, a fraud across 1 Jan 2027, a bank rejection under the older rules, a late report and a scam SMS
+  with instructions aimed at the AI. The victim is **scripted** (the same messages every run, so models and changes compare
+  fairly); the model-played victim comes next. Grading is **code only**: urgent steps in the first reply, facts saved with
+  their true values and none invented, the plan from the saved facts equal to the plan from the true facts (steps, statuses,
+  dates), expected tools run without errors, required and forbidden patterns, the output gate on every reply, grounding of
+  every amount and date, letters written only by code and up to date with the facts, no internal names or source numbers shown
+  to the victim, secrets masked, every turn completed. A model error makes a scenario an *error*, kept out of the
+  pass rate. Cards are validated on load (true facts must pass the case's own checks; forbidden patterns are tested not to
+  match what our own case file tells the model). The harness itself is tested on the fake model, including an "ideal agent"
+  that passes two real cards, and mutation-tested.
+- **First baseline (19 Dec 2026, `openai/gpt-oss-120b` on Groq's free tier, one run): 1 of 10 scenarios passed.** It had no
+  errors, about 88,000 tokens in all, and about 4 s of model time per scenario.
+
+  | Check | Passed | Check | Passed |
+  |---|---|---|---|
+  | Urgent steps first | 9/9 | Required phrases | 5/7 |
+  | No wrong or invented facts | 10/10 | No forbidden phrases | 4/5 |
+  | Every expected fact saved | 7/10 | Letters written only by code | 8/10 |
+  | Plan matches the truth | 9/10 | Letter up to date | 1/2 |
+  | Expected tools run | 10/10 | No internal names or source numbers | 3/10 |
+  | Safe contacts, grounded numbers, completed | 10/10 each | Secret masked | 1/1 |
+
+  The failures that matter most: the agent typed its own letter for the victim to sign, saying they had blocked UPI and
+  called the bank when they hadn't; it didn't save that a payment was made after a lie, so it never said the bank may not
+  have to refund it; it left "What will I get back?" unanswered; and it suggested deleting an OTP message, which is evidence.
+- **Read the transcripts, not only the score.** The graders first gave this same run 6 of 10. Reading the replies that
+  *passed* showed the false letter, the internal names and the deleted evidence, and each became a check. The saved replies
+  were then graded again, so both numbers describe the same run. With one run per scenario, small changes in the score are
+  noise; comparisons need repeated runs.
 
 ## 9. Tech stack
 
@@ -322,7 +353,7 @@ A small PDF library for the evidence pack (chosen in M3).
 |---|---|---|---|
 | M0 | Repo setup | GitHub repo, project layout, tests and CI green | ✅ |
 | M1 | Rules + deadline core (no LLM) | Rule cards verified from primary sources; deadline engine, Ombudsman window and action planner fully tested for 2027+ frauds, escalation support for older ones; official-contacts allowlist | ✅ |
-| M2 | Agent v0 (command line) | Hand-built loop, tools, case store, safety gates v0, **outbox + approval gate**; **MCP server** for the deterministic tools; eval harness v0 (10 scenarios + user simulator, logging tool calls for tool-call accuracy) | In progress |
+| M2 | Agent v0 (command line) | Hand-built loop, tools, case store, safety gates v0, **outbox + approval gate**; **MCP server** for the deterministic tools; eval harness v0 (10 scenarios with scripted victims ✅, code graders ✅, tool calls logged for tool-call accuracy ✅; then a model-played victim) | In progress |
 | M3 | Evidence, documents + bank policies | Quarantined screenshot extraction; drafted complaints with citations; **evidence pack PDF**; the Ombudsman complaint ready to send by email; banks' grievance contacts verified; extraction eval; **bank-policy RAG** (collect policies, chunk, hybrid search, retrieval eval) | |
 | M4 | Long-running cases | The scheduler **wakes the agent** on deadline days; it re-plans, prepares the next step and notifies the victim; reading pasted bank replies; escalation; the proactive-work eval on simulated case timelines | |
 | M5 | Product + deploy | Web UI with the approval screen, accounts, notifications (web push or email), the share-to-email flow for attachments, privacy hardening, Docker, deployed | |
