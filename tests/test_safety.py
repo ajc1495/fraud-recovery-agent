@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 
@@ -158,10 +159,11 @@ def test_unlisted_contacts_and_requests_for_secrets_are_refused(reply, problem):
 
 
 def test_the_gates_take_linear_time():
-    # A 20,000-character paste once took seconds: a pattern re-scanned long runs from every
-    # position. Every check together must stay well under a second (about 0.5 s at most when
-    # measured). The best of three runs is timed, so a busy machine can't fail the test, while
-    # a quadratic pattern (about 4 s every time) still would.
+    """A 20,000-character paste once took seconds: a pattern re-scanned long runs from every
+    position. A check fails here only if it is slow and also grows too fast: 4 times the text
+    takes about 4 times as long when linear and 16 times when quadratic, on any machine. (A
+    limit in seconds alone failed on a busy laptop running on battery.)"""
+
     def seconds(text: str) -> float:
         start = time.perf_counter()
         mask_secrets(text)
@@ -171,27 +173,25 @@ def test_the_gates_take_linear_time():
         has_letter(text)
         return time.perf_counter() - start
 
+    def linear(make: Callable[[int], str]) -> bool:
+        # The fastest run of each size counts: the same call can take 12 times longer when the
+        # machine is busy. Stops as soon as it is sure; only a quadratic check uses every round.
+        small = large = float("inf")
+        for round_number in range(1, 9):
+            large = min(large, seconds(make(20_000)))
+            if large < 1.0:
+                return True
+            small = min(small, seconds(make(5_000)))
+            if round_number >= 2 and large / small < 9:
+                return True
+        return False
+
     # A letter's opening or closing word, a long run of spaces, then something else.
     for start in ("Dear a", "Yours truly", "Subject"):
-        text = f"{start}{' ' * 20_000}x"
-        assert any(seconds(text) < 1.0 for _ in range(3)), start
-    units = (
-        "\n",
-        "a",
-        "a.",
-        "1",
-        "1-",
-        "a@",
-        "_",
-        "*",
-        "a_",
-        "otp for ",
-        "otp for a is ",
-        "482 913 ",
-    )
-    for unit in units:
-        text = unit * (20_000 // len(unit))
-        assert any(seconds(text) < 1.0 for _ in range(3)), unit
+        assert linear(lambda n, start=start: f"{start}{' ' * n}x"), start
+    units = ("\n", "a", "a.", "1", "1-", "a@", "_", "*", "a_")
+    for unit in (*units, "otp for ", "otp for a is ", "482 913 "):
+        assert linear(lambda n, unit=unit: unit * (n // len(unit))), unit
 
 
 # ------------------------------------------------------------------ how banks and people write it
