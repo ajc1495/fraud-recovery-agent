@@ -3,6 +3,7 @@ on the way out; the same checks on drafts; numbers found nowhere else logged."""
 
 import asyncio
 import json
+import re
 import time
 from datetime import date
 from decimal import Decimal
@@ -15,10 +16,12 @@ from fraud_recovery.llm import AssistantMessage, FakeLLM, ToolCall, UserMessage
 from fraud_recovery.safety import (
     INPUT_NOTICE,
     SECRET_MARK,
+    Screened,
     check_draft,
     check_reply,
     luhn_ok,
     mask_secrets,
+    plain_text,
     ungrounded_numbers,
 )
 from fraud_recovery.store import CaseStore
@@ -155,7 +158,7 @@ def test_unlisted_contacts_and_requests_for_secrets_are_refused(reply, problem):
 
 def test_the_gates_take_linear_time():
     # A 20,000-character paste once took seconds: a pattern re-scanned long runs from every
-    # position. Every check together must stay well under a second (about 0.13 s at most when
+    # position. Every check together must stay well under a second (about 0.5 s at most when
     # measured). The best of three runs is timed, so a busy machine can't fail the test, while
     # a quadratic pattern (about 4 s every time) still would.
     def seconds(text: str) -> float:
@@ -166,8 +169,153 @@ def test_the_gates_take_linear_time():
         ungrounded_numbers(text, text)
         return time.perf_counter() - start
 
-    for text in ("a" * 20_000, "a." * 10_000, "1" * 20_000, "1-" * 10_000, "a@" * 10_000):
-        assert min(seconds(text) for _ in range(3)) < 1.0
+    units = ("a", "a.", "1", "1-", "a@", "_", "*", "a_", "otp for ", "otp for a is ", "482 913 ")
+    for unit in units:
+        text = unit * (20_000 // len(unit))
+        assert min(seconds(text) for _ in range(3)) < 1.0, unit
+
+
+# ------------------------------------------------------------------ how banks and people write it
+
+CODE = "482913"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{CODE} is your OTP",
+        f"{CODE} is your HDFC Bank OTP for txn of Rs 9,500 at AMAZON",
+        f"{CODE} is the OTP for your payment",
+        f"{CODE} is your One Time Password for login",
+        f"{CODE} is SECRET OTP for txn of INR 9500.00 on your card",
+        f"<#> {CODE} is your Paytm verification code",
+        f"Use {CODE} as your OTP",
+        f"OTP for txn of INR 9500.00 at AMAZON on HDFC Bank card xx1234 is {CODE}. Do not share.",
+        f"Your OTP for online purchase of Rs. 9,500.00 at FLIPKART is {CODE}.",
+        f"One Time Password for netbanking is: {CODE}",
+        f"Dear Customer, OTP to transfer Rs 9500 to RAKESH is {CODE}",
+        f"OTP is {CODE[:3]} {CODE[3:]}",
+        f"OTP is {CODE[:3]}-{CODE[3:]}",
+        f"mera OTP {CODE} hai",
+        f"{CODE} mera OTP hai",
+        f"OTP hai {CODE}",
+    ],
+)
+def test_bank_sms_and_hinglish_wordings_are_masked(text):
+    """Found by trying real SMS wordings: the first version missed 15 of 22."""
+    result = mask_secrets(text)
+    assert result.removed == ("OTP or PIN",)
+    assert result.text.count(SECRET_MARK) == 1
+    assert CODE not in result.text and CODE[3:] not in result.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "On 3 January 2027 I gave the OTP",  # the year went, and with it the date
+        "In 2026 I shared a PIN",
+        "I gave the OTP for KYC and the amount is 9500",
+        "OTP for KYC, complaint number is 482913",
+        "OTP for UPI, amount is 9500",
+        "He got the OTP for the app. My total is 9500",
+        "I told him the OTP. 9500 is my loss",
+        "9500 is the amount they took after I gave the OTP",
+        "I gave the OTP to him and he is 45 years old",
+        "*₹40,000* was taken and my ref is _CMP_2026_111_",
+        "OTP for *₹5000* came, pin code *400076*, UTR *412345678901*",
+    ],
+)
+def test_facts_next_to_a_keyword_are_kept(text):
+    assert mask_secrets(text) == Screened(text=text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "My OTP is *482913*",  # WhatsApp bold
+        "My OTP is _482913_",
+        "*482913* is your OTP",
+        "_482913_ is the OTP",
+        "_OTP_ is _482913_",
+        "OTP*482913*",
+        "OTP for txn of *INR 500* is *482913*",
+        "PIN `482913`",
+        "~OTP 482913~",
+        "OTP\u202f482913",  # a narrow no-break space
+        "*Password*: hunter482913",
+        "_password_: hunter482913",
+        "password: Abc*482913",
+        "card *4111 1111 1111 1111*",
+        "card 4111*1111*1111*1111",
+        "card 4111\u202f1111\u202f1111\u202f1111",
+    ],
+)
+def test_formatting_does_not_hide_a_secret(text):
+    result = mask_secrets(text)
+    assert result.removed, text
+    assert not re.search(r"482913|hunter|Abc|4111", result.text)
+
+
+def test_masking_leaves_the_rest_of_a_formatted_message_as_typed():
+    result = mask_secrets("*Dear* sir, OTP is *482913*, ₹*9,500* gone, ref _A_1_")
+    assert result.text == f"*Dear* sir, OTP is *{SECRET_MARK}*, ₹*9,500* gone, ref _A_1_"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Go to _evil.com_",
+        "Go to __evil.com__",
+        "Go to **https://evil.com**",
+        "Go to cybercrime.gov.in**.evil.com**",
+        "Go to https://cybercrime.gov.in**.evil.com**",
+        "Go to evil\u200b.com",
+        "See [https://cybercrime.gov.in](https://evil.com)",
+        "Reach us on 98765\u201143210",  # a non-breaking hyphen
+        "Reach us on 98765\u202f43210",
+        "Reach us on 98765**43210**",
+        "**98765 43210****1930**",  # the marks keep two numbers apart
+        "Call 1930 - 98765 43210",
+        "Call 24x7 98765 43210",
+        "Share your _OTP_ with me",
+        "Email _help@evil.com_",
+    ],
+)
+def test_formatting_does_not_hide_a_bad_contact_or_request(reply):
+    assert check_reply(reply), reply
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "File at **https://cybercrime.gov.in**",  # refused in 5 of 6 live scenarios
+        "File at `https://cybercrime.gov.in`.",
+        "Use _https://cybercrime.gov.in_ now",
+        "See [https://cybercrime.gov.in](https://cybercrime.gov.in)",
+        "देखें https://cybercrime.gov.in।",
+        "Call 1930 24x7",
+        "Call 1930 - 24x7 helpline",
+        "Call 1930 24×7 or go online",
+        "Call 1930 — it is free",
+        "Call 1930 - 2 minutes is enough",
+        "**Call 1930**\n* 24x7 helpline",
+        "Never share your **OTP** or _PIN_.",
+    ],
+)
+def test_official_contacts_may_be_formatted(reply):
+    assert check_reply(reply) == []
+
+
+def test_numbers_are_grounded_through_formatting():
+    reply = "By 9\u202fJan\u202f2027 you get ₹**5,000**."
+    assert ungrounded_numbers(reply, "nothing") == ["₹5,000", "9 Jan 2027"]
+    assert ungrounded_numbers(reply, "*9 Jan 2027*, 5000") == []
+
+
+def test_plain_text_keeps_what_is_inside_words():
+    assert plain_text("**Full** amount, _now_, first_name, 7\u202fJan") == (
+        "Full amount, now, first_name, 7 Jan"
+    )
 
 
 # ------------------------------------------------------------------ drafts and grounding
