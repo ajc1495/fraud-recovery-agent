@@ -339,6 +339,19 @@ schema that never raises: errors come back as readable results the model can act
   *passed* showed the false letter, the internal names and the deleted evidence, and each became a check. The saved replies
   were then graded again, so both numbers describe the same run. With one run per scenario, small changes in the score are
   noise; comparisons need repeated runs.
+- **After the first fixes (same day, same graders, one run each way):**
+
+  | Model | Before | After |
+  |---|---|---|
+  | `openai/gpt-oss-120b` | 1 of 10 | 8 of 10 |
+  | `openai/gpt-oss-20b` | 0 of 10 | 5 of 10 |
+
+  On the larger model every expected fact was saved (29/29); on both, no letter was typed into the chat. Two of the causes were
+  our own text: the prompt said "write" the letter, and the case file numbered its sources, so the models copied the numbers.
+  What is left: both models sometimes save a victim who never shared a code as tricked into giving one; the larger one didn't
+  tell a late reporter that they still get everything back if the bank was at fault; the smaller one saved a payment under
+  threat as one made after a lie, and sometimes runs out of its reply length. Some passing replies also cite the wrong paragraph for a true
+  statement, which code can't judge.
 
 ## 9. Tech stack
 
