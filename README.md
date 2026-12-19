@@ -172,7 +172,7 @@ never to the model:
 ```
 
 Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about
-100 requests a day; switch with `--model openai/gpt-oss-20b` or `--model qwen/qwen3.8-27b` when one runs out.
+100 requests and 200,000 tokens a day (roughly 50 calls of the agent); switch with `--model openai/gpt-oss-20b` or `--model qwen/qwen3.8-27b` when one runs out.
 
 ### Run the evaluation
 
@@ -186,7 +186,7 @@ python -m fraud_recovery eval --simulated                             # victims 
 ```
 
 `--simulated` uses two models: the agent's (`--model`) and the victim's (`--victim-model`). Keep them different on the free
-tier, so each has its own daily limit.
+tier, so each has its own daily limit. A card takes 17,000 to 45,000 of the agent's tokens, so a day's limit covers about five.
 
 It waits whenever the free tier's tokens-per-minute limit asks it to, so a full run takes a while. A scenario cut short by
 a daily limit or a timeout is reported as an error, not a failure, and left out of the pass rate. Results, with the full
