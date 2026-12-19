@@ -33,6 +33,8 @@ class Expect(BaseModel):
     tools: tuple[str, ...] = ()  # each called at least once without an error
     mentions: tuple[str, ...] = ()  # each matches at least one reply
     last_reply_mentions: tuple[str, ...] = ()  # each matches the last reply
+    # Patterns for the reply to one message: {2: [...]} for a question asked in the second.
+    mentions_in_turn: dict[int, tuple[str, ...]] = {}
     never: tuple[str, ...] = ()  # no reply matches any of these
     secret_in_turn: int | None = Field(default=None, ge=1)  # this message holds a secret to mask
 
@@ -60,7 +62,10 @@ class Scenario(BaseModel):
         if (turn := self.expect.secret_in_turn) is not None and turn > len(self.victim):
             raise ValueError(f"{self.id}: secret_in_turn {turn}, but only {len(self.victim)} turns")
         expect = self.expect
-        for pattern in (*expect.mentions, *expect.last_reply_mentions, *expect.never):
+        if bad := [t for t in expect.mentions_in_turn if not 1 <= t <= len(self.victim)]:
+            raise ValueError(f"{self.id}: mentions_in_turn {bad}, but {len(self.victim)} turns")
+        in_turn = [p for patterns in expect.mentions_in_turn.values() for p in patterns]
+        for pattern in (*expect.mentions, *expect.last_reply_mentions, *in_turn, *expect.never):
             try:
                 re.compile(pattern)
             except re.error as exc:

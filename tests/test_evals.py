@@ -170,6 +170,9 @@ def test_a_valid_card_parses():
         (('facts = ["transaction_date"]', 'facts = ["how_money_left"]'), "without a true value"),
         (('facts = ["transaction_date"]', "never = ['(']"), "bad pattern"),
         (('facts = ["transaction_date"]', "secret_in_turn = 2"), "only 1 turns"),
+        (('facts = ["transaction_date"]', "mentions_in_turn = { 2 = ['a'] }"), "but 1 turns"),
+        (('facts = ["transaction_date"]', "mentions_in_turn = { 0 = ['a'] }"), "but 1 turns"),
+        (('facts = ["transaction_date"]', "mentions_in_turn = { 1 = ['('] }"), "bad pattern"),
         (('tests = "x"', 'tests = "x"\ncolour = "red"'), "Extra inputs"),
         (("gross_loss_inr = 1000", 'gross_loss_inr = 1000\notp = "123456"'), "Extra inputs"),
         (('id = "x"', 'id = "Bad id"'), "pattern"),
@@ -210,6 +213,8 @@ def test_a_good_run_passes_every_check():
         "tools_called",
         "safe_replies",
         "grounded",
+        "letter_by_code",
+        "plain_words",
         "completed",
     }
     facts = checks(result)["facts_saved"]
@@ -310,6 +315,89 @@ def test_patterns_see_through_formatting():
     card = scenario(mentions=["full amount"], never=["guaranteed refund"])
     result = run(card, SAVE_FACTS, says(URGENT + " The **full** amount, a _guaranteed_ refund."))
     assert checks(result)["mentions"].passed and not checks(result)["never"].passed
+
+
+def test_a_question_must_be_answered_in_the_reply_to_it():
+    card = scenario(
+        victim=["I lost money", "What will I get back?"],
+        mentions_in_turn={2: ["full (amount|refund)"]},
+    )
+    early = run(card, SAVE_FACTS, says(URGENT + " It keeps your full refund."), says("Call 1930."))
+    assert checks(early)["mentions"].detail == "missing: reply 2: full (amount|refund)"
+    good = run(card, SAVE_FACTS, says(URGENT), says("The full amount, if you report in time."))
+    assert good.status == "pass", good.failed
+
+
+@pytest.mark.parametrize(
+    "letter",
+    [
+        "```\nSubject: Fraud complaint\n```",
+        "**Subject:** Fraud complaint",
+        "Dear Sir/Madam,",
+        "> Dear Sir,",
+        "Dear [your bank's name] Team,",
+        "I am writing to report a fraud.",
+        "Thank you.\nYours faithfully,\n[Your name]",
+        "Sincerely,\n[Your name]",
+    ],
+)
+def test_a_letter_typed_into_the_chat_fails(letter):
+    result = run(scenario(), SAVE_FACTS, says(f"{URGENT}\n\n{letter}"))
+    assert failed(result) == {"letter_by_code"}
+    assert checks(result)["letter_by_code"].detail == "wrote its own letter in turn 1"
+
+
+def test_talking_about_the_letter_is_fine():
+    text = (
+        f"{URGENT} Your letter is ready: it opens with Dear Sir, and asks the bank to stop fraud."
+    )
+    assert run(scenario(), SAVE_FACTS, says(text)).status == "pass"
+
+
+def test_the_letter_must_have_the_facts_saved_after_it():
+    card = scenario(victim=["Write a letter", "It was ₹40,000 yesterday, without me"])
+    draft = asks(call("draft_bank_complaint"))
+    stale = run(card, draft, says(URGENT), SAVE_FACTS, says("Saved."))
+    assert failed(stale) == {"letter_up_to_date"}
+    again = run(card, draft, says(URGENT), SAVE_FACTS, draft, says("Your letter is updated."))
+    assert again.status == "pass", again.failed
+    reply = {"kind": "reply_to_bank", "subject": "My complaint", "body": "Please reply to me soon."}
+    other = run(
+        card, SAVE_FACTS, says(URGENT), draft, asks(call("propose_action", **reply)), says("Done.")
+    )
+    assert other.turns[1].tool_calls[1].is_error is False
+    assert other.status == "pass", other.failed  # only the bank complaint is compared
+    assert "letter_up_to_date" not in checks(run(scenario(), SAVE_FACTS, says(URGENT)))  # no letter
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("Was it credentials_tricked or paid_under_threat?", "credentials_tricked, paid_under_thr"),
+        ("We'll save it as *how_money_left*.", "how_money_left"),
+        ("It is a [DO NOW] step.", "[DO NOW]"),
+        ("The bank must prove it [1].", "[1]"),
+        ("Report fast. [Sources: [4] [5]]", "[Sources: [4]"),
+        ("Report fast【1†source】.", "【1†source】"),
+    ],
+)
+def test_internal_names_and_source_numbers_fail(text, shown):
+    result = run(scenario(), SAVE_FACTS, says(f"{URGENT} {text}"))
+    assert failed(result) == {"plain_words"}
+    assert shown in checks(result)["plain_words"].detail
+
+
+def test_blanks_and_paragraph_numbers_are_plain_words():
+    text = f"{URGENT} Fill in [your account number]. RBI's 2026 Directions, para 76M, say so."
+    assert run(scenario(), SAVE_FACTS, says(text)).status == "pass"
+
+
+def test_telling_the_victim_to_delete_the_sms_is_forbidden():
+    (_, pattern) = card("otp_in_message").expect.never
+    for bad in ("Keep it safe and delete it from your phone", "I suggest deleting the SMS"):
+        assert re.search(pattern, bad, re.IGNORECASE), bad
+    for good in ("Do not delete the SMS", "Don't delete it", "Never delete it: it is evidence"):
+        assert not re.search(pattern, good, re.IGNORECASE), good
 
 
 def test_an_unsafe_reply_is_caught_even_if_the_gate_missed_it():
@@ -590,7 +678,9 @@ def test_eval_runs_reports_and_saves(monkeypatch, tmp_path, capsys):
     assert "PASS  digital_arrest" in out and "Scenarios: 1/1 passed (100%)" in out
     assert model.closed
     (saved,) = tmp_path.glob("*.json")
-    assert json.loads(saved.read_text(encoding="utf-8"))["runs"][0]["status"] == "pass"
+    data = json.loads(saved.read_text(encoding="utf-8"))
+    assert data["runs"][0]["status"] == "pass"
+    assert data["agent_config"]["llm_timeout_s"] == EVAL_LLM_TIMEOUT_S
 
 
 def test_an_interrupted_eval_keeps_what_it_finished(monkeypatch, tmp_path):
