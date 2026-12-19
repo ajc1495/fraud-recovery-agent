@@ -288,10 +288,23 @@ _SECRET_THING = (
     r"(?:full )?card numbers?|card details)"
 )
 # "Share your OTP", "send me the PIN", "what is your CVV": asking for the secret itself. Not
-# "tell the bank that an OTP was shared", which is about one.
+# "tell the bank that an OTP was shared", which is about one, nor "you were forced to share an
+# OTP", which says what the scammer did. Only that verb is excused, not the rest of the sentence.
+_FORCED = "".join(
+    rf"(?<!\b{how} )"
+    for how in (
+        "forced to",
+        "tricked to",
+        "pressured to",
+        "persuaded to",
+        "convinced to",
+        "made you",
+    )
+)
 _ASKS = re.compile(
-    rf"\b(?:share|send|tell|give|provide|enter|type|forward|read out|confirm|submit|reply with|"
-    rf"whatsapp)\b(?:\W+(?!(?:that|how|when|why|whether|about|which|if)\b)\w+){{0,5}}?\W+"
+    rf"\b{_FORCED}(?:share|send|tell|give|provide|enter|type|forward|read out|confirm|submit|"
+    rf"reply with|whatsapp)\b"
+    r"(?:\W+(?!(?:that|how|when|why|whether|about|which|if)\b)\w+){0,5}?\W+"
     rf"{_SECRET_THING}(?!\w)"
     rf"|\bwhat(?:'s| is)\s+your\s+{_SECRET_THING}(?!\w)",
     re.IGNORECASE,

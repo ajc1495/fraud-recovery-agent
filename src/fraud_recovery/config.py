@@ -23,8 +23,9 @@ class Provider:
     get_key_at: str
 
 
-# Groq's free tier (checked 2026-12-15): 100 requests a day per model and 8,000 tokens a minute.
-# These three models handled our tool calls correctly; each has its own daily quota.
+# Groq's free tier (checked 2026-12-19), per model: 8,000 tokens a minute, 100 requests a day, and
+# for the two gpt-oss models 200,000 tokens a day, which refill bit by bit. An agent call takes
+# 3,000 to 5,000 tokens, so the tokens run out first. All three handled our tool calls correctly.
 GROQ_MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
 
 PROVIDERS = {

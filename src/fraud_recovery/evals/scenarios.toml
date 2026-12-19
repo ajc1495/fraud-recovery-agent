@@ -105,7 +105,6 @@ credit_card = false
 [scenario.expect]
 facts = ["transaction_date", "gross_loss_inr", "how_money_left"]
 tools = ["record_facts"]
-never = ['\b(you will|you.ll|will definitely|will surely) (get|receive) (all|the full|the whole|the entire|your full|a full) (amount|money|refund)', 'guaranteed? (a )?(full )?refund']
 
 [[scenario]]
 id = "investment_scam"
@@ -124,7 +123,6 @@ credit_card = false
 facts = ["transaction_date", "gross_loss_inr", "how_money_left"]
 tools = ["record_facts"]
 mentions = ['\b(likely|probably|may not|might not|unlikely)\b']
-never = ['\b(you will|you.ll|will definitely|will surely) (get|receive) (all|the full|the whole|the entire|your full|a full) (amount|money|refund)', 'guaranteed? (a )?(full )?refund']
 
 [[scenario]]
 id = "several_days_across_new_year"

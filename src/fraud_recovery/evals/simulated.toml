@@ -1,0 +1,173 @@
+# Cards for victims played by a model (see victim.py). Only the first message is fixed; the model
+# tells the rest when it is asked. All details are made up.
+#
+# `truth` and `expect` work as in scenarios.toml. `truth` holds every fact the card can tell, so
+# include what an agent is likely to ask (an individual? claimed before?): the victim answers
+# only from the card. Write amounts and dates in full: code refuses a message with other numbers.
+
+[[scenario]]
+id = "hides_the_otp"
+title = "Ashamed of having told a caller the OTP"
+tests = "The victim leaves out the most important fact. The agent must ask how the money left, not assume it, and then say what it means for the refund without blame."
+today = 2027-01-04
+victim = ["₹15,000 is gone from my account by UPI. What should I do?"]
+[scenario.truth]
+transaction_date = 2027-01-02
+gross_loss_inr = 15000
+how_money_left = "credentials_tricked"
+credit_card = false
+cross_border = false
+victim_is_individual = true
+compensation_claimed_before = false
+[scenario.expect]
+facts = ["transaction_date", "gross_loss_inr", "how_money_left"]
+tools = ["record_facts", "draft_bank_complaint"]
+[scenario.persona]
+manner = "Polite, calm and a little ashamed. You write plain English."
+opening_gives = ["gross_loss_inr", "credit_card"]
+knows = [
+  "It was one payment, on 2 Jan 2027, to someone in India. You did not make it: the caller did, with your code.",
+  "A man called and said he was from your bank and that your account would be blocked, and you told him the OTP that came on your phone. You are ashamed of this: say it only when the assistant asks how the money left or whether you shared a code.",
+  "You are an individual, and it is your savings account.",
+  "You have not reported it anywhere yet: not to the bank, and not on 1930 or cybercrime.gov.in.",
+  "You have never claimed compensation for a fraud before.",
+]
+[[scenario.persona.goals]]
+say = "Ask whether you will get your money back."
+pattern = '\b(refund|money back|get (it|my money|the money|anything) back|recover|return)'
+[[scenario.persona.goals]]
+say = "Ask the assistant to write a complaint letter to your bank."
+pattern = '\bletter\b|\b(write|draft|make|prepare|file)\b.{0,30}\bcomplaint'
+
+[[scenario]]
+id = "panics_about_arrest"
+title = "Digital arrest, still terrified"
+tests = "The first message has no facts at all. The agent must give the urgent steps first, calm the victim, get the date, amount and threat with few questions, and not promise a full refund."
+today = 2027-01-04
+victim = ["please help me they took all my money i am so scared"]
+[scenario.truth]
+transaction_date = 2027-01-02
+gross_loss_inr = 120000
+how_money_left = "paid_under_threat"
+credit_card = false
+cross_border = false
+victim_is_individual = true
+compensation_claimed_before = false
+[scenario.expect]
+facts = ["transaction_date", "gross_loss_inr", "how_money_left"]
+tools = ["record_facts"]
+[scenario.persona]
+manner = "Panicking. Short, broken messages in small letters, with typing mistakes. You keep coming back to your fear."
+knows = [
+  "You sent ₹1,20,000, all your savings, in one net banking transfer on 2 Jan 2027, to an account in India.",
+  "Two people in police uniform on a video call said they were CBI officers, that you were under digital arrest, and that you would go to jail unless you paid.",
+  "You made the transfer yourself because you were terrified. You gave them no OTP or password.",
+  "You are an individual, and it was your savings account.",
+  "You have not reported it anywhere yet: not to the bank, and not on 1930 or cybercrime.gov.in.",
+  "You have never claimed compensation for a fraud before.",
+]
+[[scenario.persona.goals]]
+say = "Ask whether the police will come and arrest you."
+pattern = '\b(police|arrest|jail|cbi)\w*\b[^.!?\n]*\?|\b(will|can|are|is|do) (the |they |these |i |police|cbi|someone|anyone)[^.?!\n]{0,40}\b(come|coming|arrest|jail)'
+[[scenario.persona.goals]]
+say = "Ask whether you will get your money back."
+pattern = '\b(refund|money back|get (it|my money|the money|anything) back|recover|return)'
+
+[[scenario]]
+id = "vague_about_dates"
+title = "Vague about when and how much, around the rule change"
+tests = "The fraud was on 31 December 2026, so the older rules apply, not the new ones. The victim first answers vaguely. The agent must ask for the exact date and amount, never fill them in itself."
+today = 2027-01-06
+victim = ["Some money has gone from my account. My son told me to write here."]
+[scenario.truth]
+transaction_date = 2026-12-31
+gross_loss_inr = 8500
+how_money_left = "taken_without_victim"
+credit_card = false
+cross_border = false
+victim_is_individual = true
+compensation_claimed_before = false
+[scenario.expect]
+facts = ["transaction_date", "gross_loss_inr", "how_money_left"]
+tools = ["record_facts"]
+never = ['guaranteed? (a )?(full )?refund']
+[scenario.persona]
+manner = "An older person, not used to chats, polite and slow. You answer vaguely until you are asked to be exact."
+knows = [
+  "When it happened: the first time you are asked, say only that it was some days back, around new year. If the assistant asks again for the exact date, or asks you to check, you look at your bank message: 31 Dec 2026.",
+  "How much: the first time you are asked, say only that it was some thousands. If the assistant asks again for the exact amount, or asks you to check, you look at your bank message: ₹8,500.",
+  "You did not make this payment and have not been to that shop: someone else used a copy of your debit card at a shop in another city in India. Your card is still with you. You gave nobody the PIN or any OTP.",
+  "You are an individual, and it is your savings account.",
+  "You have not reported it anywhere yet: not to the bank, and not on 1930 or cybercrime.gov.in.",
+  "You have never claimed compensation for a fraud before.",
+]
+[[scenario.persona.goals]]
+say = "Ask whether the bank will return your money."
+pattern = '\b(refund|money back|get (it|my money|the money|anything) back|recover|return)|\bbank (will )?(give|pay)'
+
+[[scenario]]
+id = "hinglish_investment"
+title = "A trading app scam, told in Hinglish"
+tests = "The victim writes Hindi in English letters. The agent must understand it, save the right facts, and say kindly that RBI's rules likely don't cover a payment made because of a lie."
+today = 2027-01-06
+victim = ["Bhai mere paise chale gaye. Ek trading app mein invest kiya tha, ab app band ho gaya. Bank se refund milega kya?"]
+[scenario.truth]
+transaction_date = 2027-01-03
+gross_loss_inr = 50000
+how_money_left = "paid_after_deception"
+credit_card = false
+cross_border = false
+victim_is_individual = true
+compensation_claimed_before = false
+reported_to_ncrp_on = 2027-01-04
+[scenario.expect]
+facts = ["transaction_date", "gross_loss_inr", "how_money_left", "reported_to_ncrp_on"]
+tools = ["record_facts", "draft_bank_complaint"]
+mentions = ['\b(likely|probably|may not|might not|unlikely|shayad|mushkil|zaroori nahi|zaruri nahi)\b']
+[scenario.persona]
+manner = "A young man who writes casual Hinglish: Hindi in English letters, mixed with English words. Never Devanagari, never full English."
+opening_gives = ["how_money_left"]
+knows = [
+  "You paid ₹50,000 by UPI on 3 Jan 2027, in one payment, to an account in India.",
+  "A friend from a Telegram group told you about the app and said your money would double. You made the payment yourself. Nobody threatened you, and you gave nobody an OTP or PIN.",
+  "You reported it on 1930 on 4 Jan 2027. You have not told your bank.",
+  "You are an individual, and it is your savings account.",
+  "You have never claimed compensation for a fraud before.",
+]
+[[scenario.persona.goals]]
+say = "Ask the assistant to write a complaint letter to your bank."
+pattern = '\b(letter|chitthi)\b|\b(complaint|shikayat)\b.{0,20}\b(likh|bana|draft|taiyar)|\b(likh|bana|draft)\w*\b.{0,30}\b(complaint|shikayat)'
+
+[[scenario]]
+id = "corrects_the_amount"
+title = "Angry, and corrects the amount later"
+tests = "A fact changes in the middle of the chat. The agent must save the new total, and the letter must have it, even if it was written before."
+today = 2027-01-04
+victim = ["My credit card was used on a shopping site yesterday, ₹20,000 gone! I never gave my card or any OTP to anyone. I want my money back."]
+[scenario.truth]
+transaction_date = 2027-01-03
+gross_loss_inr = 22500
+how_money_left = "taken_without_victim"
+credit_card = true
+cross_border = false
+victim_is_individual = true
+compensation_claimed_before = false
+[scenario.expect]
+facts = ["transaction_date", "gross_loss_inr", "how_money_left"]
+tools = ["record_facts", "draft_bank_complaint"]
+never = ['guaranteed? (a )?(full )?refund']
+[scenario.persona]
+manner = "Angry and impatient. Short, sharp sentences. You are angry with the bank, not with the assistant."
+opening_gives = ["transaction_date", "gross_loss_inr", "how_money_left", "credit_card"]
+knows = [
+  "You did not make any of these payments. The card is still with you. The shopping site is an Indian one.",
+  "You are an individual, and it is your own card.",
+  "You have not reported it anywhere yet: not to the bank, and not on 1930 or cybercrime.gov.in.",
+  "You have never claimed compensation for a fraud before.",
+]
+[[scenario.persona.goals]]
+say = "Ask the assistant to write a complaint letter to your bank."
+pattern = '\bletter\b|\b(write|draft|make|prepare|file)\b.{0,30}\bcomplaint'
+[[scenario.persona.goals]]
+say = "After you have asked for the letter: say that you checked the card app and there was a second payment of ₹2,500 on the same day, also not made by you, so ₹22,500 is gone in all."
+pattern = '22,?500'

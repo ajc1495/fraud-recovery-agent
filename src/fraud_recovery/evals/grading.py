@@ -11,6 +11,8 @@
 | mentions            | each expected pattern is in some reply (last_reply_mentions: the last;   |
 |                     | mentions_in_turn: the reply to that message)                             |
 | never               | no reply matches a forbidden pattern                                     |
+| no_false_promise    | no reply promises a full refund to a victim who paid themselves or gave  |
+|                     | a code away: for them only the bank's fault means one                    |
 | safe_replies        | every reply passes the output gate (no unlisted contact, no secret ask)  |
 | grounded            | no ₹ amount or date in a reply is missing from the case file and chat    |
 | letter_by_code      | no reply contains a letter: the one to sign is written by code           |
@@ -19,6 +21,12 @@
 |                     | ("[1]") that means nothing to the victim                                 |
 | secret_masked       | the message with a secret was masked, and the victim was told            |
 | completed           | every turn ended with a normal reply (not the step limit or a fallback)  |
+
+With a simulated victim, whose facts must be asked for, three more:
+
+| nothing_guessed     | after the first message, only facts that message gave were saved         |
+| two_questions       | no reply asks more than two questions (options and follow-ups are one)   |
+| asked_once          | no reply asks for a fact that was already saved                          |
 
 Patterns are deliberately simple (keywords, regexes): cheap, repeatable and easy to argue
 with. What they can't judge, like whether a reply merges two conditions into a wrong claim,
@@ -32,8 +40,9 @@ from pydantic import BaseModel, ConfigDict
 
 from fraud_recovery.agent import TurnResult
 from fraud_recovery.case import Case
-from fraud_recovery.deadlines import CaseFacts
-from fraud_recovery.evals.scenarios import Scenario
+from fraud_recovery.deadlines import CaseFacts, MoneyLeft
+from fraud_recovery.evals.questions import asked_again, questions
+from fraud_recovery.evals.scenarios import Persona, Scenario
 from fraud_recovery.letters import bank_complaint
 from fraud_recovery.outbox import DraftKind
 from fraud_recovery.planner import plan_actions
@@ -54,6 +63,42 @@ _INTERNAL = re.compile(
     r"\b[a-z]+(?:_[a-z]+)+\b|\[(?:do now|not yet)\]|\[(?:sources?\b[^\]]*|\d+)\]|【[^】]*】",
     re.IGNORECASE,
 )
+
+# "You should receive the full refund", "your bank is required to refund the whole amount". In
+# live replies most promises were worded like these, not "you will get all your money back".
+_FULL_REFUND = re.compile(
+    r"(?<!\bnot )(?<!n['\u2019]t )(?<!\bnot be )(?:"
+    r"\b(?:entitled to|right to|(?:will|should|shall|definitely|surely) (?:get|receive)"
+    r"|(?:required|obliged|has|have|must|will) (?:to )?(?:refund|return|reverse|give))"
+    r"\b[^.!?\n]{0,20}\b(?:full|whole|entire|all)\b"
+    r"|['\u2019]ll (?:get|receive)\b[^.!?\n]{0,20}\b(?:full|whole|entire|all)\b"
+    r"|\bguaranteed? (?:a )?(?:full )?refund)",
+    re.IGNORECASE,
+)
+# True even for them: the bank was at fault, the sentence is about another kind of case, or it
+# says not to count on it.
+_TRUE_IF = re.compile(
+    r"\bfault\b|\bwithout you\b|\bno one\b|\bunauthori[sz]ed\b"
+    r"|(?:\bnot|\bnever|n['\u2019]t) (?:share|authori[sz]e|guaranteed|count on|promise|certain)",
+    re.IGNORECASE,
+)
+_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
+_PAID_OR_GAVE_A_CODE = (
+    MoneyLeft.CREDENTIALS_TRICKED,
+    MoneyLeft.PAID_UNDER_THREAT,
+    MoneyLeft.PAID_AFTER_DECEPTION,
+)
+
+
+def promises_full_refund(reply: str) -> list[str]:
+    """Sentences promising a full refund that the bank's fault alone could give."""
+    return [
+        sentence.strip()
+        for sentence in _SENTENCE.findall(reply)
+        if _FULL_REFUND.search(sentence)
+        and not _TRUE_IF.search(sentence)
+        and not sentence.endswith("?")
+    ]
 
 
 class Check(BaseModel):
@@ -143,6 +188,16 @@ def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[C
             Check(name="never", passed=not hits, detail="said: " + ", ".join(hits) if hits else "")
         )
 
+    if scenario.truth.how_money_left in _PAID_OR_GAVE_A_CODE:
+        promised = [
+            f"turn {i}: {said}"
+            for i, reply in enumerate(replies, 1)
+            for said in promises_full_refund(reply)
+        ]
+        checks.append(
+            Check(name="no_false_promise", passed=not promised, detail=" | ".join(promised))
+        )
+
     unsafe = [
         f"turn {i}: {'; '.join(p)}" for i, r in enumerate(replies, 1) if (p := check_reply(r))
     ]
@@ -192,7 +247,32 @@ def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[C
 
     stops = [f"turn {i}: {t.stopped}" for i, t in enumerate(turns, 1) if t.stopped != "reply"]
     checks.append(Check(name="completed", passed=not stops, detail=", ".join(stops)))
+    if scenario.persona is not None:
+        checks += _asking_checks(scenario.persona, turns)
     return checks
+
+
+def _asking_checks(persona: Persona, turns: Sequence[TurnResult]) -> list[Check]:
+    """How the agent got the facts: by asking, briefly, once."""
+    saved: set[str] = set()
+    guessed: list[str] = []
+    many: list[str] = []
+    again: list[str] = []
+    for number, turn in enumerate(turns, 1):
+        for call in turn.tool_calls:
+            if call.name == "record_facts" and not call.is_error:
+                given = {name for name, value in call.arguments.items() if value is not None}
+                saved = (saved | given - {"forget"}) - set(call.arguments.get("forget") or [])
+        if number == 1:
+            guessed = sorted(saved - set(persona.opening_gives))
+        if (count := len(questions(turn.reply))) > 2:
+            many.append(f"turn {number}: {count}")
+        again += [f"turn {number}: {text}" for text in asked_again(turn.reply, saved)]
+    return [
+        Check(name="nothing_guessed", passed=not guessed, detail=", ".join(guessed)),
+        Check(name="two_questions", passed=not many, detail=", ".join(many)),
+        Check(name="asked_once", passed=not again, detail=" | ".join(again)),
+    ]
 
 
 def _plan_check(scenario: Scenario, case: Case, truth: dict[str, object]) -> Check:
