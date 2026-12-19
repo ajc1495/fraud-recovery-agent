@@ -259,6 +259,9 @@ schema that never raises: errors come back as readable results the model can act
      the refused text and the reason go to the model for that call only, never into the saved conversation. A second refusal ends the
      turn with a safe reply written by code (with 1930).
    - *Drafts* (`propose_action`): the same checks, plus no secret values.
+   - *No letters in the chat*: a reply containing a letter (an opening, a subject line or a closing, as Indian letters and emails
+     word them) is refused the same way. Letters are written by code or saved as drafts, so the victim approves exactly what they
+     sign. In the first evaluation the model typed its own, saying the victim had done things they hadn't.
    - *Grounding*: amounts and dates in a reply that appear nowhere in the case file or the conversation are logged per turn, not yet
      blocked (point 5).
    - All patterns run in linear time (a test feeds 20,000-character inputs), so a long paste can't stall a turn.

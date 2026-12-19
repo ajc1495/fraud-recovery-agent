@@ -19,6 +19,7 @@ from fraud_recovery.safety import (
     Screened,
     check_draft,
     check_reply,
+    has_letter,
     luhn_ok,
     mask_secrets,
     plain_text,
@@ -167,12 +168,30 @@ def test_the_gates_take_linear_time():
         check_reply(text)
         check_draft(text, text)
         ungrounded_numbers(text, text)
+        has_letter(text)
         return time.perf_counter() - start
 
-    units = ("a", "a.", "1", "1-", "a@", "_", "*", "a_", "otp for ", "otp for a is ", "482 913 ")
+    # A letter's opening or closing word, a long run of spaces, then something else.
+    for start in ("Dear a", "Yours truly", "Subject"):
+        text = f"{start}{' ' * 20_000}x"
+        assert any(seconds(text) < 1.0 for _ in range(3)), start
+    units = (
+        "\n",
+        "a",
+        "a.",
+        "1",
+        "1-",
+        "a@",
+        "_",
+        "*",
+        "a_",
+        "otp for ",
+        "otp for a is ",
+        "482 913 ",
+    )
     for unit in units:
         text = unit * (20_000 // len(unit))
-        assert min(seconds(text) for _ in range(3)) < 1.0, unit
+        assert any(seconds(text) < 1.0 for _ in range(3)), unit
 
 
 # ------------------------------------------------------------------ how banks and people write it
@@ -389,6 +408,68 @@ def test_a_refused_reply_gets_one_retry_and_is_never_saved():
     # ...but the conversation keeps only what the victim saw.
     assert [m.role for m in result.messages] == ["user", "assistant"]
     assert "98765" not in json.dumps([m.model_dump() for m in result.messages])
+
+
+LETTERS = [
+    "Respected Sir/Madam,",
+    "Dear [your bank's name] Team,",
+    "Dear HDFC Bank,",
+    "Dear Grievance Redressal Cell,",
+    "1. Dear Sir,",
+    "> Dear Sir,",
+    "Dear\u202f**Sir**,",  # the model writes narrow spaces and bold
+    "Hi Team,\nMy account was debited.",
+    "**Subject:** Fraud complaint",
+    "Sub: Complaint about a UPI fraud",
+    "To,\nThe Branch Manager",
+    "To\nThe Manager",
+    "To: [your bank's name]",
+    "To whomsoever it may concern",
+    "I am writing to report a fraud.",
+    "Hello, I am writing to report a fraud.",
+    "I, [your name], report a fraud on my account.",
+    "This is to inform you that ₹40,000 was taken.",
+    "Thank you.\nYours faithfully,\n[Your name]",
+    "Sincerely",
+    "Thanking you,\n[Your name]",
+    "Warm regards,\n[Your name]",
+]
+
+
+@pytest.mark.parametrize("letter", LETTERS)
+def test_a_letter_typed_into_the_chat_is_refused(letter):
+    """Live, the model typed one that said the victim had done things they hadn't."""
+    typed = f"Here is your letter.\n\n{letter}"
+    assert has_letter(typed) and has_letter(f"```\n{letter}\n```")
+    llm = FakeLLM([says(typed), says("Your letter is ready in the app.")])
+    result = turn(llm, "Write the letter")
+    assert result.reply == "Your letter is ready in the app." and result.stopped == "reply"
+    assert result.blocked == ("types a letter into the chat",)
+    assert "draft_bank_complaint" in llm.requests[1].messages[-1].text
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Your letter is ready. It opens with Dear Sir.",
+        "Dear Customer, your KYC has expired: an SMS like that is a scam.",
+        "> Dear customer, your KYC has expired",
+        "To report it, call 1930.",
+        "To: report at the earliest, call 1930",
+        "Subject to the bank's checks, you get it back.",
+        "Sincerely sorry this happened to you.",
+        "Hi, the bank must reply within 45 days.",
+        "Dear bank staff may ask for your OTP: never give it.",
+        "Thanking you for waiting,\nhere is the plan.",
+        "Tell the bank: I want to report a fraud on my account.",
+    ],
+)
+def test_an_ordinary_reply_is_not_a_letter(reply):
+    assert not has_letter(reply)
+
+
+def test_a_draft_may_be_a_letter():
+    assert check_draft("My complaint", "Dear Sir,\nPlease reply.\nYours faithfully,") == []
 
 
 def test_two_refused_replies_end_with_the_safe_reply():

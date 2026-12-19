@@ -54,7 +54,13 @@ from fraud_recovery.llm import (
     UserMessage,
 )
 from fraud_recovery.prompts import system_prompt
-from fraud_recovery.safety import INPUT_NOTICE, check_reply, mask_secrets, ungrounded_numbers
+from fraud_recovery.safety import (
+    INPUT_NOTICE,
+    check_reply,
+    has_letter,
+    mask_secrets,
+    ungrounded_numbers,
+)
 from fraud_recovery.tools import ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -180,7 +186,10 @@ class Agent:
                     # Never show the victim a blank message (an empty reply, or a refusal).
                     text = _fallback_reply("Sorry, I couldn't answer that.")
                     return finish(AssistantMessage(text=text), _stop_kind(response), step)
-                if problems := check_reply(message.text):
+                problems = check_reply(message.text)
+                if has_letter(message.text):
+                    problems.append("types a letter into the chat")
+                if problems:
                     log.warning("output gate refused a reply: %s", "; ".join(problems))
                     if blocked:  # the retry failed too: a safe reply written by code
                         blocked.extend(problems)
@@ -231,8 +240,9 @@ def _retry_note(problems: Sequence[str]) -> str:
     return (
         "[From the system, not the victim] Your last reply was not shown to the victim, because "
         f"it {'; and it '.join(problems)}. Write it again without that: give only contacts from "
-        "the case file or get_official_contacts, and never ask for an OTP, PIN, CVV, password "
-        "or full card number."
+        "the case file or get_official_contacts, never ask for an OTP, PIN, CVV, password or "
+        "full card number, and never type a letter: draft_bank_complaint and propose_action "
+        "save it, and the app shows it to the victim to approve."
     )
 
 

@@ -137,6 +137,26 @@ _CARD = re.compile(
     r"(?![\d-])"
 )
 
+# How letters and complaint emails open and close, at the start of a line. "Dear Customer" alone
+# isn't here: scam SMS open that way, and a reply may quote one.
+_LETTER = re.compile(
+    r"^[^\w\n]{0,20}(?:\d{1,2}[.)][ \t]{0,5})?(?:"
+    r"sub(?:ject)?[ \t]*:"
+    r"|(?:dear|respected)[ \t]+(?:sir|madam|ma'?am|manager|officer|\[)"
+    r"|(?:dear|respected|hi|hello)[ \t]+(?:[\w.&'/-]{1,40}[ \t]+){0,4}"
+    r"(?:team|bank|care|support|department|manager|officer|cell)\b[ \t]*(?:,|$)"
+    r"|to whom(?:soever)? it may concern"
+    r"|to[ \t]*[:,][ \t]*(?:$|\[|the\b)"
+    r"|to[ \t]*\n[ \t]*the\b"
+    r"|(?:(?:hello|hi),?[ \t]+)?i am writing to\b"
+    r"|i,[ \t]*\["
+    r"|this is to (?:inform|report|bring|notify)\b"
+    r"|(?:yours[ \t]+)?(?:sincerely|faithfully|truly)[ \t]*(?:,[ \t]*)?$"
+    r"|(?:thanking you|(?:\w{1,10}[ \t]+)?regards)[ \t]*(?:,[ \t]*)?\n[ \t]*\["
+    r")",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 SECRET_MARK = "[secret removed]"
 
 
@@ -298,6 +318,13 @@ def check_reply(text: str) -> list[str]:
         if problems := _unlisted_contacts(shown) + _secret_requests(shown):
             return problems
     return []
+
+
+def has_letter(text: str) -> bool:
+    """Whether a reply contains a letter. Letters are written by code or saved as drafts, so the
+    victim approves exactly what they sign. Seen live: a letter typed into the chat said the
+    victim had blocked UPI and called the bank, and they had done neither."""
+    return _LETTER.search(plain_text(text)) is not None
 
 
 def check_draft(subject: str, body: str) -> list[str]:

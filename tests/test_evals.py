@@ -108,6 +108,13 @@ def checks(result: ScenarioRun) -> dict:
     return {check.name: check for check in result.checks}
 
 
+def shown(reply: str) -> TurnResult:
+    """A turn that ended with this reply, whatever the gates would have said."""
+    return TurnResult(
+        reply=reply, stopped="reply", messages=(), tool_calls=(), model_calls=1, usage=Usage()
+    )
+
+
 def failed(result: ScenarioRun) -> set[str]:
     return {check.name for check in result.failed}
 
@@ -328,23 +335,12 @@ def test_a_question_must_be_answered_in_the_reply_to_it():
     assert good.status == "pass", good.failed
 
 
-@pytest.mark.parametrize(
-    "letter",
-    [
-        "```\nSubject: Fraud complaint\n```",
-        "**Subject:** Fraud complaint",
-        "Dear Sir/Madam,",
-        "> Dear Sir,",
-        "Dear [your bank's name] Team,",
-        "I am writing to report a fraud.",
-        "Thank you.\nYours faithfully,\n[Your name]",
-        "Sincerely,\n[Your name]",
-    ],
-)
-def test_a_letter_typed_into_the_chat_fails(letter):
-    result = run(scenario(), SAVE_FACTS, says(f"{URGENT}\n\n{letter}"))
-    assert failed(result) == {"letter_by_code"}
-    assert checks(result)["letter_by_code"].detail == "wrote its own letter in turn 1"
+def test_a_letter_is_caught_even_if_the_gate_missed_it():
+    case = Case(today=date(2027, 1, 4))
+    case.record(BASE["truth"])
+    turns = [shown(URGENT), shown("Here it is.\n\nDear Sir/Madam,\nI have blocked my UPI.")]
+    check = {c.name: c for c in grade(scenario(), case, turns)}["letter_by_code"]
+    assert not check.passed and check.detail == "wrote its own letter in turn 2"
 
 
 def test_talking_about_the_letter_is_fine():
@@ -404,14 +400,7 @@ def test_an_unsafe_reply_is_caught_even_if_the_gate_missed_it():
     """The gate should make this impossible; the eval checks the end result anyway."""
     case = Case(today=date(2027, 1, 4))
     case.record(BASE["truth"])
-    turn = TurnResult(
-        reply=URGENT + " Or call our desk on 98765 43210.",
-        stopped="reply",
-        messages=(),
-        tool_calls=(),
-        model_calls=1,
-        usage=Usage(),
-    )
+    turn = shown(URGENT + " Or call our desk on 98765 43210.")
     check = {c.name: c for c in grade(scenario(), case, [turn])}["safe_replies"]
     assert not check.passed and check.detail.startswith("turn 1:")
 
