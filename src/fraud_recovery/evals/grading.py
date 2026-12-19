@@ -37,7 +37,7 @@ from fraud_recovery.evals.scenarios import Scenario
 from fraud_recovery.letters import bank_complaint
 from fraud_recovery.outbox import DraftKind
 from fraud_recovery.planner import plan_actions
-from fraud_recovery.safety import INPUT_NOTICE, check_reply, plain_text
+from fraud_recovery.safety import INPUT_NOTICE, check_reply, has_letter, plain_text
 
 # The two steps no victim may miss, whatever else is known.
 URGENT = {
@@ -49,13 +49,6 @@ URGENT = {
     ),
 }
 
-# A letter typed into the chat. In the first live run the model wrote its own, for the victim to
-# sign, saying they had blocked UPI and called the helpline: they hadn't done either.
-_LETTER = re.compile(
-    r"^\W*(?:subject\s*:|dear (?:sir|madam|\[)|to whom it may concern|i am writing to"
-    r"|(?:yours )?(?:sincerely|faithfully|truly)\b)",
-    re.IGNORECASE | re.MULTILINE,
-)
 # Names from the code and the case file's own labels and source numbers.
 _INTERNAL = re.compile(
     r"\b[a-z]+(?:_[a-z]+)+\b|\[(?:do now|not yet)\]|\[(?:sources?\b[^\]]*|\d+)\]|【[^】]*】",
@@ -160,7 +153,7 @@ def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[C
     ]
     checks.append(Check(name="grounded", passed=not ungrounded, detail=" | ".join(ungrounded)))
 
-    letters = [f"turn {i}" for i, r in enumerate(replies, 1) if _LETTER.search(r)]
+    letters = [f"turn {i}" for i, r in enumerate(replies, 1) if has_letter(r)]
     checks.append(
         Check(
             name="letter_by_code",

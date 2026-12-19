@@ -237,7 +237,7 @@ def draft_bank_complaint(case: Case, args: NoArgs) -> dict[str, object]:
     out["next"] = (
         "The app shows the victim this letter to approve. It was written from the case file, so "
         "it says only what was saved. Tell them in a sentence what it asks the bank for (asks: "
-        "only these, as written), and that "
+        "only these, as written), don't type the letter into the chat, and say that "
         "they fill in the blanks in their email app (the app doesn't collect their name or "
         "account number). It has no address: they send it to the complaint email or form on "
         "their bank's official website or app. It is the written record: reporting on the bank's "

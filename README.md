@@ -80,8 +80,8 @@ runs on a scripted fake model.
   them through the real agent and safety gates; code grades each run: urgent steps first, facts saved right (none invented),
   the plan from the saved facts equal to the plan from the true ones, the expected tools run, no forbidden promises, no
   unlisted contacts, every amount and date grounded, letters written only by code, no internal names shown to the victim.
-  Tokens, cost and latency are measured, and every run is saved with its transcripts. **First baseline: 1 of 10** on a free
-  model ([details](docs/DESIGN.md#8-evaluation-plan)); fixing what it found comes next.
+  Tokens, cost and latency are measured, and every run is saved with its transcripts. **1 of 10 at first, 8 of 10 after
+  fixing what it found** (one run each, on a free model; [details](docs/DESIGN.md#8-evaluation-plan)).
 - **Command-line chat** ([`cli.py`](src/fraud_recovery/cli.py)): talk to the agent in a terminal (see below).
 
 ## How it works (planned)

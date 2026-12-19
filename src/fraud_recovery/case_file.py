@@ -78,18 +78,20 @@ def render_case_file(case: Case) -> str:
             lines.append(f"Plan: unavailable ({exc}).")
             return "\n".join(lines)
         lines += ["", "Plan, most urgent first:"]
-    sources: list[str] = []  # rule ids, numbered in order of first use
+    sources: list[str] = []  # rule ids, in order of first use
     for number, action in enumerate(actions, start=1):
         lines += _action_lines(number, action, sources)
     if not sources:
         return "\n".join(lines)
     lines += [
         "",
-        "Sources (cite these exactly; never cite a paragraph for something it doesn't say):",
+        "Sources. The victim can't see this list: when you cite a rule, name it in words, like "
+        "\"RBI's 2026 Directions, para 76M\". Never cite a paragraph for something it doesn't "
+        "say:",
     ]
     rules = load_rule_book()
-    for number, rule_id in enumerate(sources, start=1):
-        lines.append(f"[{number}] {rules.citation(rule_id)}: {rules.card(rule_id).title}")
+    for rule_id in sources:
+        lines.append(f"- {rules.citation(rule_id)}: {rules.card(rule_id).title}")
     return "\n".join(lines)
 
 
@@ -97,8 +99,10 @@ def _coverage_lines(case: Case) -> list[str]:
     how = case.known.get("how_money_left")
     if how is None:
         return [
-            "Not known yet: how_money_left. Ask how the money left before saying the bank must "
-            "refund: it decides whether RBI's liability rules cover this."
+            "Not known yet: how_money_left. If the victim's own words already say it (they paid "
+            "because of a lie or a threat, gave someone a code, or gave nobody anything), save it "
+            "now with record_facts. Otherwise ask, before saying the bank must refund: it decides "
+            "whether RBI's liability rules cover this."
         ]
     older = None if case.regime is None else case.regime is Regime.RBI_2017
     if rules_cover(how, older) is False:
@@ -184,13 +188,15 @@ def _action_lines(number: int, action: Action, sources: list[str]) -> list[str]:
     for contact_id in action.contact_ids:
         contact = book.contact(contact_id)
         lines.append(f"   Contact: {contact.name}: {contact.value} ({contact.purpose})")
+    # By paragraph, not by number: live, the model copied "[1]" into replies, where it means
+    # nothing to the victim.
     refs = []
     for rule_id in action.rule_ids:
         if rule_id not in sources:
             sources.append(rule_id)
-        refs.append(f"[{sources.index(rule_id) + 1}]")
+        refs.append(load_rule_book().part(rule_id))
     if refs:
-        lines.append(f"   Sources: {' '.join(dict.fromkeys(refs))}")
+        lines.append(f"   Sources: {'; '.join(dict.fromkeys(refs))}")
     return lines
 
 

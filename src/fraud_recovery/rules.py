@@ -61,10 +61,13 @@ class RuleBook(BaseModel):
 
     def citation(self, card_id: str) -> str:
         """A short human-readable citation, e.g. '<source title>, para 76M'."""
+        return f"{self.sources[self.card(card_id).source].title}, {self.part(card_id)}"
+
+    def part(self, card_id: str) -> str:
+        """Where in its source a rule is, e.g. 'para 76M'."""
         card = self.card(card_id)
-        source = self.sources[card.source]
-        label = f"{source.part_label} " if source.part_label else ""
-        return f"{source.title}, {label}{card.paragraph}"
+        label = self.sources[card.source].part_label
+        return f"{label} {card.paragraph}" if label else card.paragraph
 
 
 def parse_rule_book(text: str) -> RuleBook:

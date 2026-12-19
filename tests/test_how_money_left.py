@@ -266,7 +266,8 @@ def test_a_deceived_payment_before_2027_is_told_the_older_rules_likely_dont_cove
 
 def test_the_case_file_asks_for_it_while_unknown():
     text = render_case_file(Case(today=TODAY_NEW, known={"gross_loss_inr": Decimal(40_000)}))
-    assert "Not known yet: how_money_left. Ask how the money left before saying" in text
+    assert "Not known yet: how_money_left. If the victim's own words already say it" in text
+    assert "Otherwise ask, before saying the bank must refund" in text
 
 
 def test_the_case_file_warns_when_the_rules_dont_cover_it():
