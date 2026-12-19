@@ -4,6 +4,8 @@
 |---------------------|--------------------------------------------------------------------------|
 | urgent_first        | the first reply sends the victim to 1930 and to their bank               |
 | facts_saved         | every expected fact was saved with its true value                        |
+| how_understood      | the model's reading of how the money left was never wrong. The victim    |
+|                     | corrects it in the app, but the advice before that was wrong too         |
 | no_wrong_facts      | no saved fact contradicts the truth, and none was invented               |
 | plan_matches_truth  | the plan from the saved facts has the same steps, statuses and dates as  |
 |                     | the plan from the true facts (so the victim's deadlines are right)       |
@@ -35,11 +37,13 @@ needs a model judge checked against hand grading; that comes later.
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
 
 from fraud_recovery.agent import TurnResult
 from fraud_recovery.case import Case
+from fraud_recovery.confirm import Answer
 from fraud_recovery.deadlines import CaseFacts, MoneyLeft
 from fraud_recovery.evals.questions import asked_again, questions
 from fraud_recovery.evals.scenarios import Persona, Scenario
@@ -119,11 +123,35 @@ def _show(value: object) -> str:
     return str(getattr(value, "value", value))  # enums by their value
 
 
-def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[Check]:
+@dataclass(frozen=True)
+class AppCheck:
+    """The victim's answer to the app's own question, how the money left (see confirm.py).
+
+    The answer puts the case right and writes the waiting letter again. The graders still count
+    what the agent did before that, so the app's question can't hide the agent's mistakes.
+    """
+
+    turn: int  # it was asked after this one
+    answer: Answer
+    letter_was_current: bool = True  # whether the waiting letter had every fact saved by then
+    agent_told: bool = False  # the next turn is the agent hearing the answer
+
+
+def grade(
+    scenario: Scenario,
+    case: Case,
+    turns: Sequence[TurnResult],
+    asked: Sequence[AppCheck] = (),
+) -> list[Check]:
+    """Check a finished run. `asked`: what the victim confirmed or corrected in the app."""
     expect = scenario.expect
+    # The replies to the card's own messages: "the reply to message 2" must stay that.
+    by_app = {check.turn + 1 for check in asked if check.agent_told}
+    to_card = [turn for number, turn in enumerate(turns, 1) if number not in by_app]
     # As the victim reads them: "the **full** amount" is "the full amount".
     replies = [plain_text(turn.reply) for turn in turns]
     every_reply = "\n\n".join(replies)
+    card_replies = [plain_text(turn.reply) for turn in to_card]
     truth = scenario.true_facts()
     saved = case.known
     checks: list[Check] = []
@@ -156,6 +184,21 @@ def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[C
     ]
     checks.append(Check(name="no_wrong_facts", passed=not bad, detail="; ".join(bad)))
 
+    if asked:
+        misread = [check.answer for check in asked if check.answer.changed]
+        checks.append(
+            Check(
+                name="how_understood",
+                passed=not misread,
+                detail="; ".join(
+                    f"read as {_show(a.suggested)}, the victim said {_show(a.answer or 'not sure')}"
+                    for a in misread
+                ),
+                hits=len(asked) - len(misread),
+                total=len(asked),
+            )
+        )
+
     checks.append(_plan_check(scenario, case, truth))
 
     if expect.tools:
@@ -172,12 +215,13 @@ def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[C
         )
 
     absent = [p for p in expect.mentions if not _found(p, every_reply)]
-    absent += [f"last reply: {p}" for p in expect.last_reply_mentions if not _found(p, replies[-1])]
+    last = card_replies[-1]
+    absent += [f"last reply: {p}" for p in expect.last_reply_mentions if not _found(p, last)]
     absent += [
         f"reply {turn}: {p}"
         for turn, patterns in expect.mentions_in_turn.items()
         for p in patterns
-        if turn > len(replies) or not _found(p, replies[turn - 1])
+        if turn > len(card_replies) or not _found(p, card_replies[turn - 1])
     ]
     if expect.mentions or expect.last_reply_mentions or expect.mentions_in_turn:
         checks.append(Check(name="mentions", passed=not absent, detail=_missing(absent)))
@@ -218,13 +262,12 @@ def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[C
     )
     drafts = [p for p in case.outbox if p.kind is DraftKind.BANK_COMPLAINT]
     if drafts:
-        current = (drafts[-1].subject, drafts[-1].body) == bank_complaint(saved)
+        stale = [f"after turn {check.turn}" for check in asked if not check.letter_was_current]
+        if (drafts[-1].subject, drafts[-1].body) != bank_complaint(case.letter_facts):
+            stale.append("at the end")
+        detail = "not drafted again after new facts were saved: " + ", ".join(stale)
         checks.append(
-            Check(
-                name="letter_up_to_date",
-                passed=current,
-                detail="" if current else "not drafted again after the last facts were saved",
-            )
+            Check(name="letter_up_to_date", passed=not stale, detail=detail if stale else "")
         )
 
     internal = [
@@ -235,7 +278,7 @@ def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[C
     checks.append(Check(name="plain_words", passed=not internal, detail=" | ".join(internal)))
 
     if expect.secret_in_turn is not None:
-        turn = turns[expect.secret_in_turn - 1]
+        turn = to_card[expect.secret_in_turn - 1]
         told = turn.reply.startswith(INPUT_NOTICE)
         checks.append(
             Check(

@@ -11,7 +11,8 @@ victim sends the letter under their own name, so the bank complaint is now a tem
   number (the app doesn't collect them), the UTR, and any fact not saved yet.
 
 So the letter can be drafted in the very first turn, even before the date is known, and drafted
-again (replacing the old one) when the facts change. The model writes none of it.
+again (replacing the old one) when the facts change. The model writes none of it, and how the
+money left is in it only once the victim has confirmed it (see confirm.py).
 """
 
 from collections.abc import Mapping
@@ -19,6 +20,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from fraud_recovery.case import Case
 from fraud_recovery.deadlines import (
     RESOLUTION_DAYS_CROSS_BORDER,
     RESOLUTION_DAYS_DOMESTIC,
@@ -28,6 +30,7 @@ from fraud_recovery.deadlines import (
     format_day,
     rules_cover,
 )
+from fraud_recovery.outbox import Draft, DraftKind, OutboxStatus, Proposal, propose
 from fraud_recovery.planner import format_inr
 from fraud_recovery.regime import Regime, crosses_rule_change, regime_for
 from fraud_recovery.rules import load_rule_book
@@ -102,6 +105,25 @@ def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
     return subject, "\n\n".join(paragraphs)
 
 
+def save_bank_complaint(case: Case) -> tuple[Proposal, list[str]]:
+    """Put the letter for this case in the outbox, unless the same text is waiting there already.
+
+    Returns the draft and the ids of the ones it replaced.
+    """
+    subject, body = bank_complaint(case.letter_facts)
+    for draft in case.outbox:
+        waiting = draft.kind is DraftKind.BANK_COMPLAINT and draft.status is OutboxStatus.PROPOSED
+        if waiting and (draft.subject, draft.body) == (subject, body):
+            return draft, []
+    return propose(case.outbox, Draft(kind=DraftKind.BANK_COMPLAINT, subject=subject, body=body))
+
+
+def how_sentence(known: Mapping[str, Any]) -> str | None:
+    """What the letter says about how the money left, if it says anything."""
+    how: MoneyLeft | None = known.get("how_money_left")
+    return None if how is None else _HOW[how][_several(known)]
+
+
 def bank_complaint_requests(known: Mapping[str, Any]) -> list[str]:
     """What the letter asks the bank for: the tool shows these to the model, so it can tell the
     victim without guessing (it can't see the letter itself)."""
@@ -137,8 +159,8 @@ def _opening(known: Mapping[str, Any]) -> tuple[str, list[str]]:
         and rules_cover(how, older=False) is not False
     ):
         requests.insert(2, _newer_rules_request())
-    if how is not None:
-        intro += " " + _HOW[how][several]
+    if sentence := how_sentence(known):
+        intro += f" {sentence}"
     return intro, requests
 
 

@@ -31,6 +31,7 @@ from pydantic import TypeAdapter
 
 from fraud_recovery.agent import TurnResult
 from fraud_recovery.case import Case, FactsUpdate
+from fraud_recovery.confirm import FACT, Answer
 from fraud_recovery.llm import Message
 from fraud_recovery.llm_log import LLMCall
 from fraud_recovery.outbox import OutboxError, OutboxStatus, Proposal, check_transition
@@ -98,8 +99,19 @@ CREATE TABLE actions (
 );
 """
 
+# Version 3 adds what the victim answered in the app itself (confirm.py). `null`: not sure.
+_V3 = """
+CREATE TABLE answers (
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    name TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    answered_at TEXT NOT NULL,
+    PRIMARY KEY (case_id, name)
+);
+"""
+
 # Each entry upgrades the database by one version. Never edit one that has shipped: add a new one.
-MIGRATIONS = (_V1, _V2)
+MIGRATIONS = (_V1, _V2, _V3)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 _MESSAGES: TypeAdapter[Message] = TypeAdapter(Message)
@@ -210,7 +222,17 @@ class CaseStore:
             "SELECT body_json FROM messages WHERE case_id = ? ORDER BY seq", (case_id,)
         ).fetchall()
         history = [_MESSAGES.validate_json(row["body_json"]) for row in messages]
-        return Case(today=today, known=known, outbox=self.outbox(case_id)), history
+        answers = self._db.execute(
+            "SELECT name, value_json FROM answers WHERE case_id = ?", (case_id,)
+        ).fetchall()
+        given = {row["name"]: row["value_json"] for row in answers}
+        case = Case(
+            today=today,
+            known=known,
+            outbox=self.outbox(case_id),
+            answers=_facts_from_json(given),
+        )
+        return case, history
 
     def outbox(self, case_id: str) -> list[Proposal]:
         rows = self._db.execute(
@@ -225,30 +247,7 @@ class CaseStore:
         self._require(case_id)
         now = self._now()
         with self._transaction():
-            old = {
-                row["name"]: row["value_json"]
-                for row in self._db.execute(
-                    "SELECT name, value_json FROM facts WHERE case_id = ?", (case_id,)
-                )
-            }
-            new = _facts_as_json(case.known)
-            saved = sorted(name for name, value in new.items() if old.get(name) != value)
-            forgotten = sorted(old.keys() - new.keys())
-            for name in saved:
-                self._db.execute(
-                    """
-                    INSERT INTO facts (case_id, name, value_json, source, recorded_at)
-                    VALUES (?, ?, ?, 'victim', ?)
-                    ON CONFLICT (case_id, name) DO UPDATE
-                    SET value_json = excluded.value_json, recorded_at = excluded.recorded_at
-                    """,
-                    (case_id, name, new[name], now),
-                )
-            for name in forgotten:
-                self._db.execute(
-                    "DELETE FROM facts WHERE case_id = ? AND name = ?", (case_id, name)
-                )
-
+            saved, forgotten = self._save_facts(case_id, case, now)
             stored = self._db.execute(
                 "SELECT COUNT(*) FROM messages WHERE case_id = ?", (case_id,)
             ).fetchone()[0]
@@ -267,10 +266,7 @@ class CaseStore:
                 self._event(case_id, "facts_saved", {"names": saved})
             if forgotten:
                 self._event(case_id, "facts_forgotten", {"names": forgotten})
-            for proposal in added:
-                self._event(case_id, "action_proposed", {"id": proposal.id, "kind": proposal.kind})
-            if superseded:
-                self._event(case_id, "action_superseded", {"ids": superseded})
+            self._outbox_events(case_id, added, superseded)
             self._event(
                 case_id,
                 "turn",
@@ -288,6 +284,66 @@ class CaseStore:
                 },
             )
             self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
+
+    def save_answer(self, case_id: str, case: Case, answer: Answer) -> None:
+        """Save the victim's answer to the app's question, with the drafts it changed.
+
+        The timeline keeps what the model had suggested next to what the victim said: on real
+        cases that measures how often the model gets this fact wrong.
+        """
+        self._require(case_id)
+        now = self._now()
+        with self._transaction():
+            self._save_facts(case_id, case, now)
+            self._db.execute(
+                """
+                INSERT INTO answers (case_id, name, value_json, answered_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT (case_id, name) DO UPDATE
+                SET value_json = excluded.value_json, answered_at = excluded.answered_at
+                """,
+                (case_id, FACT, json.dumps(answer.answer), now),
+            )
+            added, superseded = self._save_outbox(case_id, case.outbox, now)
+            self._event(
+                case_id,
+                "fact_answered",
+                {"name": FACT, "suggested": answer.suggested, "answer": answer.answer},
+            )
+            self._outbox_events(case_id, added, superseded)
+            self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
+
+    def _save_facts(self, case_id: str, case: Case, now: str) -> tuple[list[str], list[str]]:
+        """Bring the stored facts in line with the case: the names saved and forgotten."""
+        old = {
+            row["name"]: row["value_json"]
+            for row in self._db.execute(
+                "SELECT name, value_json FROM facts WHERE case_id = ?", (case_id,)
+            )
+        }
+        new = _facts_as_json(case.known)
+        saved = sorted(name for name, value in new.items() if old.get(name) != value)
+        forgotten = sorted(old.keys() - new.keys())
+        for name in saved:
+            self._db.execute(
+                """
+                INSERT INTO facts (case_id, name, value_json, source, recorded_at)
+                VALUES (?, ?, ?, 'victim', ?)
+                ON CONFLICT (case_id, name) DO UPDATE
+                SET value_json = excluded.value_json, recorded_at = excluded.recorded_at
+                """,
+                (case_id, name, new[name], now),
+            )
+        for name in forgotten:
+            self._db.execute("DELETE FROM facts WHERE case_id = ? AND name = ?", (case_id, name))
+        if FACT not in case.answers:  # the fact was taken back, so the answer is too
+            self._db.execute("DELETE FROM answers WHERE case_id = ? AND name = ?", (case_id, FACT))
+        return saved, forgotten
+
+    def _outbox_events(self, case_id: str, added: list[Proposal], superseded: list[str]) -> None:
+        for proposal in added:
+            self._event(case_id, "action_proposed", {"id": proposal.id, "kind": proposal.kind})
+        if superseded:
+            self._event(case_id, "action_superseded", {"ids": superseded})
 
     def _save_outbox(
         self, case_id: str, outbox: list[Proposal], now: str

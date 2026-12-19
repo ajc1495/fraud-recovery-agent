@@ -27,7 +27,7 @@ from pathlib import Path
 
 from fraud_recovery.agent import Agent, AgentConfig, TurnResult
 from fraud_recovery.case import Case
-from fraud_recovery.commands import OutboxCommands, new_draft_lines
+from fraud_recovery.commands import HowCheck, OutboxCommands, new_draft_lines, saved_line
 from fraud_recovery.config import GROQ_MODELS, PROVIDERS, ConfigError, make_llm
 from fraud_recovery.deadlines import format_day
 from fraud_recovery.evals.runner import (
@@ -68,13 +68,15 @@ def chat(
     show_tools: bool = True,
     history: Sequence[Message] = (),
     on_turn: Callable[[TurnResult], None] | None = None,
-    on_command: Callable[[str], None] | None = None,
+    on_command: Callable[[str], str | None] | None = None,
+    on_check: Callable[[], str | None] | None = None,
 ) -> list[Message]:
     """Talk until the user types an exit word or input ends. Returns the conversation.
 
     `history` continues an earlier conversation; `on_turn` is called after every turn (the
     command-line chat saves the turn there). Lines starting with "/" go to `on_command` and
-    never to the model.
+    never to the model. `on_check` runs after each reply, for what the app itself asks the victim.
+    Both may return a message for the agent, which is sent as the victim's next one.
 
     Reading input happens here, in plain blocking code, so Ctrl+C works as usual. Each turn runs
     on `runner`, which keeps one event loop for the whole chat: the HTTP client's open
@@ -83,11 +85,16 @@ def chat(
     history = list(history)
     usage = Usage()
     model_calls = 0
+    queued: str | None = None
     while True:
-        try:
-            text = ask("\nYou: ").strip()
-        except EOFError:
-            break
+        if queued is not None:
+            text, queued = queued, None
+            say(f"\nYou: {text}")
+        else:
+            try:
+                text = ask("\nYou: ").strip()
+            except EOFError:
+                break
         if text.lower() in EXIT_WORDS:
             break
         if not text:
@@ -96,9 +103,10 @@ def chat(
             if on_command is None:
                 say("There are no commands here.")
             else:
-                on_command(text)
+                queued = on_command(text)
             continue
         before = {draft.id for draft in case.outbox}
+        known = dict(case.known)
         result = runner.run(agent.run_turn(case, history, text))
         history = list(result.messages)
         if on_turn is not None:
@@ -109,8 +117,12 @@ def chat(
             for line in tool_lines(result):
                 say(line)
         say(f"\nAgent: {result.reply}")
+        if line := saved_line(known, case):
+            say(line)
         for line in new_draft_lines(before, case):
             say(line)
+        if on_check is not None:
+            queued = on_check()
     say(
         f"\n{model_calls} model calls, {usage.input_tokens:,} tokens in, "
         f"{usage.output_tokens:,} tokens out."
@@ -214,6 +226,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 history=history,
                 on_turn=lambda result: store.save_turn(case_id, case, result),
                 on_command=OutboxCommands(store, case_id, case),
+                on_check=HowCheck(store, case_id, case),
             )
         except KeyboardInterrupt:
             print("\nStopped.")

@@ -15,7 +15,8 @@ from datetime import date
 from decimal import Decimal
 from enum import Enum
 
-from fraud_recovery.case import Case
+from fraud_recovery.case import CONFIRM_FIRST, Case
+from fraud_recovery.confirm import FACT
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import CaseFacts, MoneyLeft, format_day, rules_cover
 from fraud_recovery.letters import bank_complaint
@@ -54,7 +55,7 @@ def render_case_file(case: Case) -> str:
         lines.append("Facts saved:")
         for name in CaseFacts.model_fields:  # a fixed order, whatever order they were saved in
             if name in case.known:
-                lines.append(f"- {name}: {_show(case.known[name])}")
+                lines.append(f"- {name}: {_show(case.known[name])}{_confirmation(case, name)}")
     else:
         lines.append("Facts saved: none yet.")
     if missing := case.missing():
@@ -95,8 +96,25 @@ def render_case_file(case: Case) -> str:
     return "\n".join(lines)
 
 
+def _confirmation(case: Case, name: str) -> str:
+    if name not in CONFIRM_FIRST:
+        return ""
+    if case.confirmed(name):
+        return " (confirmed by the victim)"
+    return (
+        " (your reading of their words; right after your reply the app asks the victim whether it "
+        "is true, so don't ask them yourself. No letter says it until they confirm)"
+    )
+
+
 def _coverage_lines(case: Case) -> list[str]:
-    how = case.known.get("how_money_left")
+    how = case.known.get(FACT)
+    if how is None and FACT in case.answers:
+        return [
+            "Not known yet: how_money_left. The victim told the app they aren't sure. Help them "
+            "work it out with one simple question, and don't say the bank must refund until it "
+            "is known."
+        ]
     if how is None:
         return [
             "Not known yet: how_money_left. If the victim's own words already say it (they paid "
@@ -165,7 +183,7 @@ def _outbox_lines(case: Case) -> list[str]:
         if (
             draft.kind is DraftKind.BANK_COMPLAINT
             and draft.status is OutboxStatus.PROPOSED
-            and (draft.subject, draft.body) != bank_complaint(case.known)
+            and (draft.subject, draft.body) != bank_complaint(case.letter_facts)
         ):
             line += " (OUT OF DATE: the facts changed; draft it again with draft_bank_complaint)"
         lines.append(line)

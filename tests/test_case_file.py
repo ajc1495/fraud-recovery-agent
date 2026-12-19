@@ -7,7 +7,8 @@ from decimal import Decimal
 from fraud_recovery.case import Case
 from fraud_recovery.case_file import render_case_file
 from fraud_recovery.contacts import load_contact_book
-from fraud_recovery.letters import bank_complaint
+from fraud_recovery.deadlines import MoneyLeft
+from fraud_recovery.letters import bank_complaint, save_bank_complaint
 from fraud_recovery.outbox import DraftKind, OutboxStatus, Proposal
 from fraud_recovery.rules import load_rule_book
 
@@ -181,3 +182,34 @@ def test_a_pending_bank_letter_is_flagged_when_the_facts_change():
     assert "(OUT OF DATE: the facts changed; draft it again with draft_bank_complaint)" in (
         render_case_file(case)
     )
+
+
+def test_a_reading_the_victim_has_not_confirmed_is_marked():
+    case = story_case(how_money_left=MoneyLeft.PAID_UNDER_THREAT)
+    line = "- how_money_left: paid_under_threat"
+    text = render_case_file(case)
+    assert f"{line} (your reading of their words; right after your reply the app asks" in text
+    assert "so don't ask them yourself" in text
+    assert text.count("your reading of their words") == 1  # only this fact is marked
+    case.answer("how_money_left", MoneyLeft.PAID_UNDER_THREAT)
+    assert f"{line} (confirmed by the victim)\n" in render_case_file(case)
+    assert render_case_file(case).count("confirmed by the victim") == 1  # only this fact is marked
+
+
+def test_not_sure_is_shown_so_the_agent_can_help():
+    case = story_case()
+    assert "aren't sure" not in render_case_file(case)
+    case.answer("how_money_left", None)
+    text = render_case_file(case)
+    assert "Not known yet: how_money_left. The victim told the app they aren't sure." in text
+    assert "don't say the bank must refund until it is known" in text
+
+
+def test_an_unconfirmed_reading_does_not_make_the_letter_out_of_date():
+    # The agent can't fix that by drafting again: the app updates the letter with the answer.
+    case = story_case()
+    save_bank_complaint(case)
+    case.record({"how_money_left": "paid_under_threat"})
+    assert "OUT OF DATE" not in render_case_file(case)
+    case.answer("how_money_left", MoneyLeft.PAID_UNDER_THREAT)
+    assert "OUT OF DATE" in render_case_file(case)
