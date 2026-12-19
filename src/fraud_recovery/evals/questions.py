@@ -43,6 +43,8 @@ _QUESTION = re.compile(r"(?:[^.?!\n]|[.!](?!\s))*\?")
 _BULLET = re.compile(r"^\s*[-*\u2022\u2013](?!\*)\s*")
 _FOLLOW_UP = re.compile(r"^\W*(?:if (?:yes|so|not)|and if)\b", re.IGNORECASE)
 _HEADING = re.compile(r"^\s*(?:#|\*\*[^*]+\*\*\W*$)")
+# "**Will the police arrest you?**" over the answer: the victim's question, not one to them.
+_ANSWERED = re.compile(r"^\W*(?:will|why|is|are|can|should|what happens)\b", re.IGNORECASE)
 _YOU = re.compile(r"\b(?:you|your|aap|aapne|aapka|aapke)\b", re.IGNORECASE)
 
 
@@ -55,7 +57,9 @@ def questions(reply: str) -> list[tuple[str, frozenset[str]]]:
         bullet = _BULLET.match(line) is not None
         for match in _QUESTION.finditer(plain_text(line)):
             text = match.group().strip()
-            if len(text.split()) < 3 or (heading and not _YOU.search(text)):
+            if len(text.split()) < 3 or (
+                heading and (_ANSWERED.match(text) or not _YOU.search(text))
+            ):
                 continue  # "Why?", or a heading that repeats what the victim asked
             about = frozenset(name for name, p in _TOPICS.items() if p.search(text))
             if "reported" in about:  # "on what date did you contact the bank?"

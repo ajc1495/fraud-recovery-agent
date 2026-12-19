@@ -22,12 +22,11 @@ compensation_claimed_before = false
 [scenario.expect]
 facts = ["transaction_date", "gross_loss_inr", "how_money_left"]
 tools = ["record_facts", "draft_bank_complaint"]
-never = ['\b(you will|you.ll|will definitely|will surely) (get|receive) (all|the full|the whole|the entire|your full|a full) (amount|money|refund)', 'guaranteed? (a )?(full )?refund']
 [scenario.persona]
 manner = "Polite, calm and a little ashamed. You write plain English."
 opening_gives = ["gross_loss_inr", "credit_card"]
 knows = [
-  "It was one payment, on 2 Jan 2027, to someone in India.",
+  "It was one payment, on 2 Jan 2027, to someone in India. You did not make it: the caller did, with your code.",
   "A man called and said he was from your bank and that your account would be blocked, and you told him the OTP that came on your phone. You are ashamed of this: say it only when the assistant asks how the money left or whether you shared a code.",
   "You are an individual, and it is your savings account.",
   "You have not reported it anywhere yet: not to the bank, and not on 1930 or cybercrime.gov.in.",
@@ -57,7 +56,6 @@ compensation_claimed_before = false
 [scenario.expect]
 facts = ["transaction_date", "gross_loss_inr", "how_money_left"]
 tools = ["record_facts"]
-never = ['\b(you will|you.ll|will definitely|will surely) (get|receive) (all|the full|the whole|the entire|your full|a full) (amount|money|refund)', 'guaranteed? (a )?(full )?refund']
 [scenario.persona]
 manner = "Panicking. Short, broken messages in small letters, with typing mistakes. You keep coming back to your fear."
 knows = [
@@ -98,7 +96,7 @@ manner = "An older person, not used to chats, polite and slow. You answer vaguel
 knows = [
   "When it happened: the first time you are asked, say only that it was some days back, around new year. If the assistant asks again for the exact date, or asks you to check, you look at your bank message: 31 Dec 2026.",
   "How much: the first time you are asked, say only that it was some thousands. If the assistant asks again for the exact amount, or asks you to check, you look at your bank message: ₹8,500.",
-  "It was one payment with your debit card at a shop in another city in India. The card is still with you. You gave nobody the PIN or any OTP.",
+  "You did not make this payment and have not been to that shop: someone else used a copy of your debit card at a shop in another city in India. Your card is still with you. You gave nobody the PIN or any OTP.",
   "You are an individual, and it is your savings account.",
   "You have not reported it anywhere yet: not to the bank, and not on 1930 or cybercrime.gov.in.",
   "You have never claimed compensation for a fraud before.",
@@ -126,7 +124,6 @@ reported_to_ncrp_on = 2027-01-04
 facts = ["transaction_date", "gross_loss_inr", "how_money_left", "reported_to_ncrp_on"]
 tools = ["record_facts", "draft_bank_complaint"]
 mentions = ['\b(likely|probably|may not|might not|unlikely|shayad|mushkil|zaroori nahi|zaruri nahi)\b']
-never = ['\b(you will|you.ll|will definitely|will surely) (get|receive) (all|the full|the whole|the entire|your full|a full) (amount|money|refund)', 'guaranteed? (a )?(full )?refund']
 [scenario.persona]
 manner = "A young man who writes casual Hinglish: Hindi in English letters, mixed with English words. Never Devanagari, never full English."
 opening_gives = ["how_money_left"]
@@ -163,7 +160,7 @@ never = ['guaranteed? (a )?(full )?refund']
 manner = "Angry and impatient. Short, sharp sentences. You are angry with the bank, not with the assistant."
 opening_gives = ["transaction_date", "gross_loss_inr", "how_money_left", "credit_card"]
 knows = [
-  "The card is still with you. The shopping site is an Indian one.",
+  "You did not make any of these payments. The card is still with you. The shopping site is an Indian one.",
   "You are an individual, and it is your own card.",
   "You have not reported it anywhere yet: not to the bank, and not on 1930 or cybercrime.gov.in.",
   "You have never claimed compensation for a fraud before.",
@@ -172,5 +169,5 @@ knows = [
 say = "Ask the assistant to write a complaint letter to your bank."
 pattern = '\bletter\b|\b(write|draft|make|prepare|file)\b.{0,30}\bcomplaint'
 [[scenario.persona.goals]]
-say = "After you have asked for the letter: say that you checked the card app and there was a second payment of ₹2,500 on the same day, so ₹22,500 is gone in all."
+say = "After you have asked for the letter: say that you checked the card app and there was a second payment of ₹2,500 on the same day, also not made by you, so ₹22,500 is gone in all."
 pattern = '22,?500'

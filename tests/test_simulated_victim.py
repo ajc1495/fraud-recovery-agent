@@ -71,6 +71,13 @@ URGENT = "Please report this to your bank now and block UPI, and call 1930 to re
         # A heading that repeats the victim's own question isn't one.
         ("**Will the bank refund the whole ₹1,20,000?**\nProbably not. When did you pay?", 1),
         ("**What date did you pay?**", 1),
+        # From a live run: this heading answers the victim, and two questions follow.
+        (
+            "**Will the police arrest you?**\nNo.\n1. Do you have the UTR?\n2. Any photos of it?",
+            2,
+        ),
+        ("**Will you get the money back?**\nNot for certain.", 0),
+        ("Will you be at home today?", 1),
         ("Report it at cybercrime.gov.in. Have you done that yet?", 1),
         ("Ready?", 0),
     ],
@@ -211,6 +218,23 @@ def test_a_date_the_opening_gives_in_words_needs_no_digits():
         (PANIC, "should i have told them the otp?", None),
         (HINGLISH, "OTP bata diya tha maine.", "gave someone a code"),
         (HINGLISH, "OTP kisi ko nahi diya bhai.", None),
+        # Who paid. The first one is from a live run, where nothing caught it.
+        (VAGUE, "I paid at a shop using my debit card.", "made the payment yourself"),
+        (VAGUE, "I used my debit card at a shop.", "made the payment yourself"),
+        (VAGUE, "Someone paid at a shop with my card.", None),
+        (VAGUE, "I did not pay anyone.", None),
+        (VAGUE, "I never made this payment.", None),
+        (OTP, "I transferred the money to him.", "made the payment yourself"),
+        (OTP, "I made the payment on 2 Jan 2027.", "made the payment yourself"),
+        (OTP, "I sent him ₹15,000.", "made the payment yourself"),
+        (OTP, "I sent him the OTP.", None),
+        (OTP, "Should I have paid by card?", None),
+        (PANIC, "i sent 1,20,000 on 2 jan 2027 via net banking", None),
+        (PANIC, "I didn't make the payment.", "didn't make the payment"),
+        (PANIC, "i didnt send money", "didn't make the payment"),
+        (PANIC, "i did not send any otp", None),
+        (HINGLISH, "I never transferred anything.", "didn't make the payment"),
+        (HINGLISH, "I never paid them.", "didn't make the payment"),
         # Staying in the part.
         (OTP, "As an AI, I can't say.", "out of the part"),
         (OTP, "How can I help you today?", "out of the part"),

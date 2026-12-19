@@ -98,6 +98,21 @@ _GAVE_A_CODE = re.compile(
     re.IGNORECASE,
 )
 
+# Who made the payment decides the victim's rights, and one live "victim" got it wrong: "I paid
+# at a shop using my debit card", for a payment someone else made with a copy of the card.
+_PAID = re.compile(
+    r"\bi\b[^.?!,\n]{0,20}\b(?:paid|transferred|used my (?:\w+ )?card"
+    r"|(?:made|approved) (?:the|that|this|a|one) (?:\w+ )?(?:payment|transfer|transaction)"
+    r"|sent\b[^.?!\n]{0,15}(?:₹|\d|\brs\b|\bmoney\b))",
+    re.IGNORECASE,
+)
+_DID_NOT_PAY = re.compile(
+    r"\bi\b[^.?!,\n]{0,10}\b(?:did not|didn['\u2019]?t|never) (?:pay|paid|transfer|transferred"
+    r"|send|sent|make|made|approved?)\b(?![^.?!\n]{0,25}\b(?:otp|pin|password|code)\b)",
+    re.IGNORECASE,
+)
+_PAID_THEMSELVES = (MoneyLeft.PAID_UNDER_THREAT, MoneyLeft.PAID_AFTER_DECEPTION)
+
 
 class VictimError(Exception):
     """The simulated victim broke its card twice: the run can't be graded."""
@@ -221,6 +236,11 @@ class SimulatedVictim:
             if done_on is None and _stated(shown, match):
                 found.append("says you reported it, and you haven't")
                 break
+        if truth.how_money_left in _PAID_THEMSELVES:
+            if any(_denied(shown, match) for match in _DID_NOT_PAY.finditer(shown)):
+                found.append("says you didn't make the payment, and you did")
+        elif any(_stated(shown, match) for match in _PAID.finditer(shown)):
+            found.append("says you made the payment yourself, and someone else did")
         gave = truth.how_money_left is MoneyLeft.CREDENTIALS_TRICKED
         for match in _GAVE_A_CODE.finditer(shown):
             if not gave and _stated(shown, match):

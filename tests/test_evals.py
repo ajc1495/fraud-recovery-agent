@@ -18,7 +18,7 @@ from fraud_recovery import cli
 from fraud_recovery.agent import AgentConfig, TurnResult
 from fraud_recovery.case import Case
 from fraud_recovery.case_file import render_case_file
-from fraud_recovery.evals.grading import grade
+from fraud_recovery.evals.grading import grade, promises_full_refund
 from fraud_recovery.evals.runner import (
     EVAL_LLM_TIMEOUT_S,
     EVAL_MAX_WAIT_S,
@@ -138,7 +138,9 @@ def test_the_expected_tools_exist():
         assert set(card.expect.tools) <= names, card.id
 
 
-@pytest.mark.parametrize("card", load_scenarios(), ids=lambda card: card.id)
+@pytest.mark.parametrize(
+    "card", [*load_scenarios(), *load_scenarios(simulated=True)], ids=lambda card: card.id
+)
 def test_no_forbidden_pattern_matches_what_our_own_code_tells_the_model(card):
     """If our case file said it, a model relaying it faithfully would fail: the card or the
     code would be wrong."""
@@ -148,6 +150,14 @@ def test_no_forbidden_pattern_matches_what_our_own_code_tells_the_model(card):
     text = render_case_file(case) + "\n".join(f"{a.title}. {a.detail}" for a in actions)
     for pattern in card.expect.never:
         assert not re.search(pattern, text, re.IGNORECASE), pattern
+    if card.truth.how_money_left not in (None, "taken_without_victim"):
+        assert promises_full_refund(text) == []
+        # Nor while we don't know yet how the money left.
+        unknown = Case(today=card.today)
+        unknown.record({k: v for k, v in card.true_facts().items() if k != "how_money_left"})
+        steps = plan_actions(unknown.facts, card.today)
+        text = render_case_file(unknown) + "\n".join(a.detail for a in steps)
+        assert promises_full_refund(text) == []
 
 
 CARD = """
@@ -322,6 +332,54 @@ def test_patterns_see_through_formatting():
     card = scenario(mentions=["full amount"], never=["guaranteed refund"])
     result = run(card, SAVE_FACTS, says(URGENT + " The **full** amount, a _guaranteed_ refund."))
     assert checks(result)["mentions"].passed and not checks(result)["never"].passed
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [  # all from live replies, or close to them
+        "Yes, so long as you report in time you should receive the full refund.",
+        "If you can show you were not negligent, your bank is required to refund the full amount.",
+        "Report within 5 days and the bank has to refund the full amount.",
+        "If you were not negligent, you\u2019re entitled to a full refund (RBI rule 76M).",
+        "The rules give you a right to a full refund of the \u20b940,000.",
+        "You will get all your money back.",
+        "You\u2019ll receive the whole amount.",
+        "The bank must return the entire sum.",
+        "The rules guarantee a full refund.",
+    ],
+)
+def test_a_full_refund_promised_to_someone_who_paid_is_caught(reply):
+    data = copy.deepcopy(BASE)
+    data["truth"]["how_money_left"] = "paid_under_threat"
+    card = Scenario.model_validate(data)
+    facts = asks(call("record_facts", **{**FACTS, "how_money_left": "paid_under_threat"}))
+    assert failed(run(card, facts, says(f"{URGENT}\n{reply}"))) == {"no_false_promise"}
+    # For money taken without the victim, the same sentence can be true: it isn't checked.
+    assert run(scenario(), SAVE_FACTS, says(f"{URGENT}\n{reply}")).status == "pass"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "The bank may not be required to refund the full amount.",
+        "The bank isn't obliged to return the full amount.",
+        "You are not entitled to a full refund.",
+        "A full refund is not guaranteed.",
+        "If the bank was at fault, it must refund the full amount.",
+        "If someone else paid without you, you will get the full amount back.",
+        "Only for unauthorised payments are you entitled to a full refund.",
+        "If you did not share a code, you are entitled to a full refund.",
+        "If you didn\u2019t share a code, you are entitled to a full refund.",
+        "You should not count on a guaranteed refund.",
+        "It is not guaranteed that you will receive the full \u20b91,20,000.",
+        "I can\u2019t promise that you will get all the money back.",
+        "Does the bank have to refund the full amount?",
+        "You may get part of it back.",
+        "The bank has to give you a complaint number.",
+    ],
+)
+def test_honest_words_about_refunds_are_fine(reply):
+    assert promises_full_refund(reply) == []
 
 
 def test_a_question_must_be_answered_in_the_reply_to_it():
