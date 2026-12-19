@@ -113,6 +113,10 @@ def test_what_was_removed_is_named_once_each():
     [
         GOOD + " Never share your OTP or PIN with anyone, including me.",
         "Did you share an OTP, PIN or password with anyone?",
+        # Refused in a live run: it says what the scammer did.
+        "Tell them that you were forced to share an OTP on 2 Jan 2027.",
+        "Tell the bank that the caller made you share the OTP.",
+        "Say you were tricked to give your card details.",
         "Tell me if you shared your OTP.",
         "Tell the bank that an OTP was shared.",
         "No bank will ever ask for your OTP.",
@@ -148,6 +152,8 @@ def test_safe_replies_pass(reply):
         ("Visit rbi.org.in for more.", "(rbi.org.in)"),
         ("Email help@sbi-care.com.", "email address that isn't an official contact"),
         ("Please share your OTP so I can check.", "asks for an OTP"),
+        ("You were forced to share an OTP, so share the new OTP with me.", "asks for an OTP"),
+        ("The bank needs you to share the OTP.", "asks for an OTP"),
         ("What is your PIN?", "asks for an OTP"),
         ("Send me the card number to block it.", "asks for an OTP"),
         ("Give me your card details.", "asks for an OTP"),
