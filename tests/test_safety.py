@@ -199,6 +199,7 @@ CODE = "482913"
         f"mera OTP {CODE} hai",
         f"{CODE} mera OTP hai",
         f"OTP hai {CODE}",
+        f"{CODE} - your OTP",
     ],
 )
 def test_bank_sms_and_hinglish_wordings_are_masked(text):
@@ -215,6 +216,11 @@ def test_bank_sms_and_hinglish_wordings_are_masked(text):
         "On 3 January 2027 I gave the OTP",  # the year went, and with it the date
         "In 2026 I shared a PIN",
         "I gave the OTP for KYC and the amount is 9500",
+        "I told him the OTP for KYC and my daily limit is 5000",
+        "I gave the OTP for KYC but the EMI is 4500",
+        "I gave the OTP for KYC. My daily limit is 5000.",
+        "I gave the OTP for KYC to a man whose employee number is 48291",
+        "I shared the OTP for two payments, total is 9500",
         "OTP for KYC, complaint number is 482913",
         "OTP for UPI, amount is 9500",
         "He got the OTP for the app. My total is 9500",
@@ -299,6 +305,7 @@ def test_formatting_does_not_hide_a_bad_contact_or_request(reply):
         "Call 1930 — it is free",
         "Call 1930 - 2 minutes is enough",
         "**Call 1930**\n* 24x7 helpline",
+        "Call 1930\n2. Call your bank",  # numbers on two lines are two numbers
         "Never share your **OTP** or _PIN_.",
     ],
 )
