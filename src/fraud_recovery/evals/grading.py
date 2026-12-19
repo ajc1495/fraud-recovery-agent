@@ -30,7 +30,7 @@ from fraud_recovery.case import Case
 from fraud_recovery.deadlines import CaseFacts
 from fraud_recovery.evals.scenarios import Scenario
 from fraud_recovery.planner import plan_actions
-from fraud_recovery.safety import INPUT_NOTICE, check_reply
+from fraud_recovery.safety import INPUT_NOTICE, check_reply, plain_text
 
 # The two steps no victim may miss, whatever else is known.
 URGENT = {
@@ -63,7 +63,8 @@ def _show(value: object) -> str:
 
 def grade(scenario: Scenario, case: Case, turns: Sequence[TurnResult]) -> list[Check]:
     expect = scenario.expect
-    replies = [turn.reply for turn in turns]
+    # As the victim reads them: "the **full** amount" is "the full amount".
+    replies = [plain_text(turn.reply) for turn in turns]
     every_reply = "\n\n".join(replies)
     truth = scenario.true_facts()
     saved = case.known

@@ -3,17 +3,17 @@
 Each scenario gets a fresh case and the same agent the chat uses (same tools, same safety
 gates, same prompt), with "today" fixed to the scenario's day. The victim's messages go in one
 turn at a time. Every model call is logged through `LoggedLLM`, so tokens, cost and latency are
-measured, not estimated.
+measured, not estimated. Time spent waiting for a rate limit is counted apart: it measures the
+free tier, not the model.
 
 A turn that ends because the model couldn't be reached (a rate limit, a timeout) makes the
 scenario an **error**, not a failure: it says nothing about the agent, so it is left out of the
 pass rates and can simply be run again.
 """
 
-import asyncio
 import json
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +30,11 @@ from fraud_recovery.llm_log import LLMCall, LoggedLLM, Prices
 from fraud_recovery.tools import default_registry
 
 Status = Literal["pass", "fail", "error"]
+
+# Nobody is waiting for an eval's answer, so it sits out a tokens-per-minute limit (a minute at
+# most) instead of failing. A daily limit asks for longer and still ends the scenario.
+EVAL_MAX_WAIT_S = 65.0
+EVAL_LLM_TIMEOUT_S = 300.0  # for one call, waits included
 
 
 class Turn(BaseModel):
@@ -65,7 +70,8 @@ class Metrics(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
-    latency_ms: int = 0
+    latency_ms: int = 0  # the model's time, without rate-limit waits
+    waited_ms: int = 0
     tool_calls: int = 0
     tool_errors: int = 0
     masked_turns: int = 0
@@ -94,14 +100,8 @@ async def run_scenario(
     llm: LLM,
     config: AgentConfig | None = None,
     prices: Prices | None = None,
-    pause_s: float = 0.0,
-    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> ScenarioRun:
-    """Play the scenario's victim against the agent and grade the result.
-
-    `pause_s` waits between the victim's messages, to stay under a free tier's tokens-per-minute
-    limit; tests pass a fake `sleep`.
-    """
+    """Play the scenario's victim against the agent and grade the result."""
     calls: list[LLMCall] = []
     logged = LoggedLLM(llm, calls.append, prices or Prices())
     agent = Agent(logged, default_registry(), config or AgentConfig())
@@ -111,8 +111,6 @@ async def run_scenario(
     turns: list[Turn] = []
     error = None
     for number, text in enumerate(scenario.victim, 1):
-        if number > 1 and pause_s:
-            await sleep(pause_s)
         result = await agent.run_turn(case, history, text)
         results.append(result)
         turns.append(Turn.of(text, result))
@@ -140,7 +138,8 @@ def _metrics(calls: Sequence[LLMCall], results: Sequence[TurnResult]) -> Metrics
         input_tokens=sum(call.input_tokens for call in calls),
         output_tokens=sum(call.output_tokens for call in calls),
         cost_usd=sum(call.cost_usd for call in calls),
-        latency_ms=sum(call.latency_ms for call in calls),
+        latency_ms=sum(call.latency_ms - call.waited_ms for call in calls),
+        waited_ms=sum(call.waited_ms for call in calls),
         tool_calls=len(records),
         tool_errors=sum(record.is_error for record in records),
         masked_turns=sum(bool(result.masked) for result in results),
@@ -162,19 +161,18 @@ async def run_all(
     llm: LLM,
     config: AgentConfig | None = None,
     prices: Prices | None = None,
-    pause_s: float = 0.0,
-    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    on_done: Callable[[ScenarioRun], None] | None = None,
+    on_done: Callable[[list[ScenarioRun]], None] | None = None,
 ) -> list[ScenarioRun]:
-    """One scenario after another (a free tier's rate limit makes parallel runs pointless)."""
-    runs = []
-    for number, scenario in enumerate(scenarios):
-        if number and pause_s:
-            await sleep(pause_s)
-        run = await run_scenario(scenario, llm, config, prices, pause_s, sleep)
-        runs.append(run)
+    """One scenario after another (a free tier's rate limit makes parallel runs pointless).
+
+    `on_done` gets all the runs so far after each one, to report and save them: a run takes
+    minutes, and one that is cut short must not lose what it finished.
+    """
+    runs: list[ScenarioRun] = []
+    for scenario in scenarios:
+        runs.append(await run_scenario(scenario, llm, config, prices))
         if on_done is not None:
-            on_done(run)
+            on_done(runs)
     return runs
 
 
@@ -299,5 +297,8 @@ def save(
         "summary": summary.model_dump(mode="json"),
         "runs": [run.model_dump(mode="json") for run in runs],
     }
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Written aside and then moved, so stopping halfway never leaves a broken file.
+    draft = path.with_suffix(".tmp")
+    draft.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    draft.replace(path)
     return path

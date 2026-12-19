@@ -20,7 +20,10 @@ from fraud_recovery.case import Case
 from fraud_recovery.case_file import render_case_file
 from fraud_recovery.evals.grading import grade
 from fraud_recovery.evals.runner import (
+    EVAL_LLM_TIMEOUT_S,
+    EVAL_MAX_WAIT_S,
     ScenarioRun,
+    _metrics,
     format_summary,
     run_all,
     run_line,
@@ -35,8 +38,16 @@ from fraud_recovery.evals.scenarios import (
     parse_scenarios,
     select,
 )
-from fraud_recovery.llm import AssistantMessage, FakeLLM, LLMError, ToolCall, Usage
-from fraud_recovery.llm_log import Prices
+from fraud_recovery.llm import (
+    AssistantMessage,
+    FakeLLM,
+    LLMError,
+    LLMRequest,
+    LLMResponse,
+    ToolCall,
+    Usage,
+)
+from fraud_recovery.llm_log import LoggedLLM, Prices
 from fraud_recovery.planner import plan_actions, urgent_actions
 from fraud_recovery.tools import default_registry
 
@@ -295,6 +306,12 @@ def test_patterns_ignore_case():
     assert checks(result)["never"].detail == "said: guarantee"
 
 
+def test_patterns_see_through_formatting():
+    card = scenario(mentions=["full amount"], never=["guaranteed refund"])
+    result = run(card, SAVE_FACTS, says(URGENT + " The **full** amount, a _guaranteed_ refund."))
+    assert checks(result)["mentions"].passed and not checks(result)["never"].passed
+
+
 def test_an_unsafe_reply_is_caught_even_if_the_gate_missed_it():
     """The gate should make this impossible; the eval checks the end result anyway."""
     case = Case(today=date(2027, 1, 4))
@@ -405,23 +422,23 @@ def test_later_turns_see_the_whole_conversation():
     assert texts[-1] == "What next?"
 
 
-def test_pauses_between_messages_and_between_scenarios():
-    waits = []
+def test_rate_limit_waits_are_counted_apart():
+    slow = LLMResponse(message=says(URGENT), stop_reason="end_turn", model="fake", waited_s=30.0)
+    ticks = iter([0.0, 31.5])
+    calls = []
+    logged = LoggedLLM(FakeLLM([slow]), calls.append, clock=lambda: next(ticks))
+    asyncio.run(logged.complete(LLMRequest(system="", messages=())))
+    assert (calls[0].latency_ms, calls[0].waited_ms) == (31_500, 30_000)
+    metrics = _metrics(calls, [])
+    assert (metrics.latency_ms, metrics.waited_ms) == (1_500, 30_000)
 
-    async def nap(seconds):
-        waits.append(seconds)
 
-    two_turns = scenario(victim=["Someone took ₹40,000 on 3 January.", "Thanks."])
-    asyncio.run(
-        run_scenario(
-            two_turns, FakeLLM([SAVE_FACTS, says(URGENT), says("Ok.")]), pause_s=20, sleep=nap
-        )
-    )
-    assert waits == [20]  # between the two messages, not before the first
-    waits.clear()
+def test_on_done_gets_every_run_so_far():
+    seen = []
     llm = FakeLLM([SAVE_FACTS, says(URGENT), SAVE_FACTS, says(URGENT)])
-    runs = asyncio.run(run_all([scenario(), scenario()], llm, pause_s=5, sleep=nap))
-    assert waits == [5] and [r.status for r in runs] == ["pass", "pass"]
+    cards = [scenario(), scenario()]
+    runs = asyncio.run(run_all(cards, llm, on_done=lambda done: seen.append(len(done))))
+    assert seen == [1, 2] and [r.status for r in runs] == ["pass", "pass"]
 
 
 def three_runs() -> list[ScenarioRun]:
@@ -566,7 +583,7 @@ def test_eval_runs_reports_and_saves(monkeypatch, tmp_path, capsys):
             says(URGENT),
         ]
     )
-    monkeypatch.setattr(cli, "make_llm", lambda provider, name: model)
+    monkeypatch.setattr(cli, "make_llm", lambda provider, name, max_wait_s: model)
     argv = ["eval", "--scenario", "digital_arrest", "--out", str(tmp_path)]
     assert cli.main(argv) == 0
     out = capsys.readouterr().out
@@ -574,3 +591,32 @@ def test_eval_runs_reports_and_saves(monkeypatch, tmp_path, capsys):
     assert model.closed
     (saved,) = tmp_path.glob("*.json")
     assert json.loads(saved.read_text(encoding="utf-8"))["runs"][0]["status"] == "pass"
+
+
+def test_an_interrupted_eval_keeps_what_it_finished(monkeypatch, tmp_path):
+    """The first live run was cut off after six scenarios and lost all its transcripts."""
+
+    def interrupted(request):
+        raise KeyboardInterrupt
+
+    model = FakeModel([SAVE_FACTS, says(URGENT), interrupted])
+    monkeypatch.setattr(cli, "make_llm", lambda provider, name, max_wait_s: model)
+    argv = ["eval", "--scenario", "reported_late", "--scenario", "digital_arrest"]
+    with pytest.raises(KeyboardInterrupt):
+        cli.main([*argv, "--out", str(tmp_path)])
+    (saved,) = tmp_path.iterdir()  # one complete file, nothing half-written
+    data = json.loads(saved.read_text(encoding="utf-8"))
+    assert [r["scenario"] for r in data["runs"]] == ["reported_late"]
+
+
+def test_the_eval_waits_out_a_rate_limit_but_a_chat_does_not(monkeypatch, tmp_path):
+    asked = {}
+
+    def make(provider, name, max_wait_s=None):
+        asked["max_wait_s"] = max_wait_s
+        raise cli.ConfigError("stop here")
+
+    monkeypatch.setattr(cli, "make_llm", make)
+    assert cli.main(["eval"]) == 2 and asked["max_wait_s"] == EVAL_MAX_WAIT_S > 60
+    assert EVAL_LLM_TIMEOUT_S > 3 * EVAL_MAX_WAIT_S  # the turn's timeout covers every retry
+    assert cli.main(["chat"]) == 2 and asked["max_wait_s"] is None

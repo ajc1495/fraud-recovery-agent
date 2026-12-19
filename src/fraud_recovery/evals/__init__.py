@@ -7,7 +7,7 @@ the messages through the same agent loop and safety gates the chat uses, then gr
 result with deterministic checks: no model judges another model here.
 
     python -m fraud_recovery eval --list
-    python -m fraud_recovery eval --model openai/gpt-oss-20b --pause 20
+    python -m fraud_recovery eval --model openai/gpt-oss-20b
     python -m fraud_recovery eval --scenario card_taken_yesterday --scenario otp_in_message
 
 Each run is saved as JSON under data/local/evals/ (gitignored) with the full transcript, so a

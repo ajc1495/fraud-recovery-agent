@@ -109,6 +109,7 @@ class LLMResponse(BaseModel):
     stop_reason: StopReason
     usage: Usage = Usage()
     model: str
+    waited_s: float = 0.0  # time the adapter spent waiting to retry, not the model answering
 
 
 class LLMError(Exception):

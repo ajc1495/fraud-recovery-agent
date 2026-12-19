@@ -34,7 +34,9 @@ from fraud_recovery.llm import (
 )
 
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
-MAX_WAIT_S = 20.0  # longer waits (such as a daily limit) become an error instead
+# Longer waits (such as a daily limit) become an error instead: a victim can't wait minutes. The
+# evaluation, where nobody is waiting, allows more.
+MAX_WAIT_S = 20.0
 
 _STOP_REASONS: dict[str, StopReason] = {
     "stop": "end_turn",
@@ -52,6 +54,7 @@ class OpenAICompatibleLLM:
         api_key: str,
         model: str,
         max_retries: int = 3,
+        max_wait_s: float = MAX_WAIT_S,
         timeout_s: float = 30.0,
         client: httpx.AsyncClient | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -59,6 +62,7 @@ class OpenAICompatibleLLM:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.max_retries = max_retries
+        self.max_wait_s = max_wait_s
         self._api_key = api_key
         self._client = client or httpx.AsyncClient(timeout=timeout_s)
         self._sleep = sleep  # tests pass a fake, so they don't really wait
@@ -67,13 +71,15 @@ class OpenAICompatibleLLM:
         return f"OpenAICompatibleLLM(base_url={self.base_url!r}, model={self.model!r})"
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
-        data = await self._post(to_openai_body(request, self.model))
-        return from_openai_response(data, self.model)
+        data, waited = await self._post(to_openai_body(request, self.model))
+        return from_openai_response(data, self.model).model_copy(update={"waited_s": waited})
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+    async def _post(self, body: dict[str, Any]) -> tuple[dict[str, Any], float]:
+        """The response's JSON, and how many seconds were spent waiting between tries."""
+        waited = 0.0
         url = f"{self.base_url}/chat/completions"
         headers = {"Authorization": f"Bearer {self._api_key}"}
         for attempt in range(self.max_retries + 1):
@@ -83,19 +89,22 @@ class OpenAICompatibleLLM:
             except httpx.TransportError as exc:  # couldn't connect, or timed out
                 if last_try:
                     raise LLMError(f"couldn't reach the model API ({type(exc).__name__})") from None
-                await self._sleep(backoff(attempt))
+                wait = backoff(attempt)
+                await self._sleep(wait)
+                waited += wait
                 continue
             if response.status_code == 200:
                 try:
-                    return response.json()
+                    return response.json(), waited
                 except ValueError:
                     raise LLMError("the model API sent back something that isn't JSON") from None
             if not _retryable(response) or last_try:
                 raise LLMError(describe_failure(response))
             wait = retry_wait(response, attempt)
-            if wait > MAX_WAIT_S:
+            if wait > self.max_wait_s:
                 raise LLMError(f"{describe_failure(response)} (it asks to wait {wait:.0f} s)")
             await self._sleep(wait)
+            waited += wait
         raise AssertionError("unreachable")  # the loop always returns or raises
 
 

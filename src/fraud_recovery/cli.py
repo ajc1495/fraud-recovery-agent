@@ -5,7 +5,7 @@
     python -m fraud_recovery chat --today 2027-01-04 --case 3f9c2a1b7d4e   (continue a case)
     python -m fraud_recovery cases                                         (list saved cases)
     python -m fraud_recovery eval --list                                   (the eval scenarios)
-    python -m fraud_recovery eval --model openai/gpt-oss-20b --pause 20    (run the evaluation)
+    python -m fraud_recovery eval --model openai/gpt-oss-20b               (run the evaluation)
 
 In the chat, lines starting with "/" are commands for the app, not messages to the agent:
 /outbox, /show, /approve and the rest let the victim read and approve the drafts the agent
@@ -30,7 +30,16 @@ from fraud_recovery.case import Case
 from fraud_recovery.commands import OutboxCommands, new_draft_lines
 from fraud_recovery.config import PROVIDERS, ConfigError, make_llm
 from fraud_recovery.deadlines import format_day
-from fraud_recovery.evals.runner import format_summary, run_all, run_line, save, summarize
+from fraud_recovery.evals.runner import (
+    EVAL_LLM_TIMEOUT_S,
+    EVAL_MAX_WAIT_S,
+    ScenarioRun,
+    format_summary,
+    run_all,
+    run_line,
+    save,
+    summarize,
+)
 from fraud_recovery.evals.scenarios import ScenarioError, load_scenarios, select
 from fraud_recovery.llm import Message, Usage
 from fraud_recovery.llm_log import LoggedLLM
@@ -149,12 +158,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--scenario", action="append", help="run only this scenario (repeat for several)"
     )
     evaluate.add_argument("--list", action="store_true", help="list the scenarios and stop")
-    evaluate.add_argument(
-        "--pause",
-        type=float,
-        default=0.0,
-        help="seconds between messages, to stay under a free tier's tokens-per-minute limit",
-    )
     evaluate.add_argument("--max-steps", type=int, default=AgentConfig.max_steps)
     evaluate.add_argument(
         "--out", default=DEFAULT_EVAL_DIR, help=f"folder for results (default: {DEFAULT_EVAL_DIR})"
@@ -248,29 +251,25 @@ def run_eval(args: argparse.Namespace) -> int:
             print(f"{scenario.id:30} {len(scenario.victim)} messages  {scenario.title}")
         return 0
     try:
-        model = make_llm(args.provider, args.model)
+        model = make_llm(args.provider, args.model, max_wait_s=EVAL_MAX_WAIT_S)
     except ConfigError as exc:
         print(f"Setup problem: {exc}", file=sys.stderr)
         return 2
-    config = AgentConfig(max_steps=args.max_steps)
+    config = AgentConfig(max_steps=args.max_steps, llm_timeout_s=EVAL_LLM_TIMEOUT_S)
     started = datetime.now(UTC)
     print(f"Running {len(scenarios)} scenarios on {model.model}. Made-up details only.\n")
 
-    async def go():
+    def report_and_save(runs: list[ScenarioRun]) -> None:
+        print(run_line(runs[-1]), flush=True)
+        save(runs, summarize(runs), model.model, config, Path(args.out), started)
+
+    async def go() -> list[ScenarioRun]:
         try:
-            return await run_all(
-                scenarios,
-                model,
-                config,
-                pause_s=args.pause,
-                on_done=lambda run: print(run_line(run), flush=True),
-            )
+            return await run_all(scenarios, model, config, on_done=report_and_save)
         finally:
             await model.aclose()
 
     runs = asyncio.run(go())
-    summary = summarize(runs)
-    print("\n" + format_summary(summary, model.model))
-    path = save(runs, summary, model.model, config, Path(args.out), started)
-    print(f"\nSaved with the full transcripts: {path}")
+    print("\n" + format_summary(summarize(runs), model.model))
+    print(f"\nSaved with the full transcripts in {args.out}")
     return 0

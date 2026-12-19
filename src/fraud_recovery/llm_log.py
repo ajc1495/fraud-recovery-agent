@@ -30,9 +30,10 @@ class LLMCall:
     input_tokens: int
     output_tokens: int
     cost_usd: float
-    latency_ms: int
+    latency_ms: int  # the whole call, as the victim feels it
     stop_reason: str | None = None
     error: str | None = None
+    waited_ms: int = 0  # the part spent waiting to retry (a rate limit); for the eval, not stored
 
 
 class LoggedLLM:
@@ -69,6 +70,7 @@ class LoggedLLM:
                 cost_usd=self.prices.cost(usage.input_tokens, usage.output_tokens),
                 latency_ms=self._elapsed_ms(start),
                 stop_reason=response.stop_reason,
+                waited_ms=round(response.waited_s * 1000),
             )
         )
         return response
