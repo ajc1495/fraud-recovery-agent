@@ -431,3 +431,12 @@ def test_amounts_come_back_as_exact_strings():
     assert out["estimate"] == "₹21,249.44"  # 85% is ₹21,249.4475
     case = agent_case(FRAUD | {"gross_loss_inr": Decimal("24999.35")})
     assert out["estimate"] == agent(agent_tools.check_compensation, case)["estimate"]
+
+
+def test_the_client_is_told_to_check_how_the_money_left():
+    facts = FRAUD | {"how_money_left": "paid_under_threat"}
+    out = ok("draft_bank_complaint", facts=facts, today="2027-01-04")
+    sentence = "I made this payment myself, under threat from a third party."
+    assert sentence in out["body"] and f'"{sentence}"' in out["check_first"]
+    without = {k: v for k, v in facts.items() if k != "how_money_left"}
+    assert ok("draft_bank_complaint", facts=without, today="2027-01-04")["check_first"] is None

@@ -1,6 +1,7 @@
 """The case store: facts and the conversation survive between sessions, one transaction per turn."""
 
 import asyncio
+import json
 import sqlite3
 from datetime import date, datetime
 from decimal import Decimal
@@ -9,7 +10,8 @@ import pytest
 
 from fraud_recovery.agent import Agent
 from fraud_recovery.case import Case
-from fraud_recovery.deadlines import BankOutcome
+from fraud_recovery.confirm import apply_answer
+from fraud_recovery.deadlines import BankOutcome, MoneyLeft
 from fraud_recovery.llm import AssistantMessage, FakeLLM, LLMRequest, ToolCall
 from fraud_recovery.llm_log import LLMCall
 from fraud_recovery.outbox import DraftKind, OutboxError, OutboxStatus, Proposal
@@ -201,11 +203,12 @@ def test_an_old_database_is_migrated_and_keeps_its_cases(tmp_path):
     store.close()
     with sqlite3.connect(path) as db:  # back to version 1: before the outbox existed
         db.execute("DROP TABLE actions")
+        db.execute("DROP TABLE answers")
         db.execute("PRAGMA user_version = 1")
     store = CaseStore(path)
     case, history = store.load(case_id, TODAY)
     assert (len(case.known), len(history), case.outbox) == (3, 4, [])
-    assert store._db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
     run_turn(store, case_id, [asks(drafts()), says("Here is a draft.")], "draft it")
     assert len(store.outbox(case_id)) == 1
     store.close()
@@ -315,3 +318,96 @@ def test_the_database_wins_over_an_out_of_date_case(store):
     first, second = store.outbox(case_id)
     assert (first.status, second.status) == (OutboxStatus.APPROVED, OutboxStatus.PROPOSED)
     assert "action_superseded" not in [e.kind for e in store.events(case_id)]
+
+
+# ---------------------------------------------------------------------- the victim's own answers
+
+HOW = "how_money_left"
+
+
+def answered(store: CaseStore, case_id: str, how: MoneyLeft | None) -> Case:
+    case, _ = store.load(case_id, TODAY)
+    store.save_answer(case_id, case, apply_answer(case, how))
+    return store.load(case_id, TODAY)[0]
+
+
+def with_reading(store: CaseStore, *calls: ToolCall) -> str:
+    case_id = store.create_case()
+    first = asks(call("c1", "record_facts", **STORY, how_money_left="paid_under_threat"), *calls)
+    run_turn(store, case_id, [first, says("ok")], "he scared me")
+    return case_id
+
+
+def test_an_answer_survives_between_sessions(store):
+    case_id = with_reading(store)
+    assert store.load(case_id, TODAY)[0].answers == {}
+    case = answered(store, case_id, MoneyLeft.CREDENTIALS_TRICKED)
+    assert case.answers == {HOW: MoneyLeft.CREDENTIALS_TRICKED} and case.confirmed(HOW)
+    assert isinstance(case.answers[HOW], MoneyLeft)
+    assert case.known[HOW] is MoneyLeft.CREDENTIALS_TRICKED
+    assert case.known["gross_loss_inr"] == Decimal(40000)  # the other facts are untouched
+
+
+def test_not_sure_survives_too_and_removes_the_fact(store):
+    case = answered(store, with_reading(store), None)
+    assert case.answers == {HOW: None} and HOW not in case.known
+
+
+def test_a_second_answer_replaces_the_first(store):
+    case_id = with_reading(store)
+    answered(store, case_id, None)
+    assert answered(store, case_id, MoneyLeft.PAID_UNDER_THREAT).confirmed(HOW)
+
+
+def test_a_fact_taken_back_in_a_turn_removes_the_stored_answer(store):
+    case_id = with_reading(store)
+    answered(store, case_id, MoneyLeft.PAID_UNDER_THREAT)
+    run_turn(store, case_id, [asks(call("f", "record_facts", forget=[HOW])), says("ok")], "no")
+    assert store.load(case_id, TODAY)[0].answers == {}
+
+
+def test_an_answer_stays_with_its_own_case(store):
+    one, two = with_reading(store), with_reading(store)
+    answered(store, one, MoneyLeft.PAID_UNDER_THREAT)
+    assert store.load(two, TODAY)[0].answers == {}
+
+
+def test_the_timeline_keeps_what_the_model_had_read(store):
+    case_id = with_reading(store, call("l1", "draft_bank_complaint"), drafts())
+    [letter, reply] = store.outbox(case_id)
+    answered(store, case_id, MoneyLeft.CREDENTIALS_TRICKED)
+    statuses = {draft.id: draft.status for draft in store.outbox(case_id)}
+    assert statuses.pop(letter.id) is statuses.pop(reply.id) is OutboxStatus.SUPERSEDED
+    [(new, status)] = statuses.items()
+    assert status is OutboxStatus.PROPOSED
+    events = store._db.execute(
+        "SELECT kind, data_json FROM events WHERE case_id = ? ORDER BY id", (case_id,)
+    ).fetchall()
+    last = {row["kind"]: json.loads(row["data_json"]) for row in events[-3:]}
+    assert last == {
+        "fact_answered": {
+            "name": HOW, "suggested": "paid_under_threat", "answer": "credentials_tricked"},
+        "action_proposed": {"id": new, "kind": "bank_complaint"},
+        "action_superseded": {"ids": [letter.id, reply.id]},
+    }  # fmt: skip
+
+
+def test_an_answer_for_a_case_that_isnt_there(store):
+    case = Case(today=TODAY)
+    with pytest.raises(CaseNotFound):
+        store.save_answer("nope", case, apply_answer(case, None))
+
+
+def test_a_version_2_database_gets_the_answers_table(tmp_path):
+    path = tmp_path / "cases.db"
+    store = CaseStore(path)
+    case_id = with_reading(store, drafts())
+    store.close()
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE answers")
+        db.execute("PRAGMA user_version = 2")
+    store = CaseStore(path)
+    case, _ = store.load(case_id, TODAY)
+    assert (case.answers, len(case.outbox), len(case.known)) == ({}, 1, 4)
+    assert answered(store, case_id, MoneyLeft.PAID_UNDER_THREAT).confirmed(HOW)
+    store.close()

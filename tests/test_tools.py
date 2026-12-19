@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import BankOutcome, MoneyLeft
-from fraud_recovery.letters import bank_complaint
+from fraud_recovery.letters import bank_complaint, bank_complaint_requests
 from fraud_recovery.llm import ToolCall
 from fraud_recovery.rules import load_rule_book
 from fraud_recovery.tools import (
@@ -349,6 +349,7 @@ def test_the_tool_shows_the_model_exactly_what_the_letter_asks_for():
     # Without them, a live model "summarised" requests the letter doesn't make.
     case = new_case(transaction_date=date(2026, 12, 15), gross_loss_inr=Decimal(30000),
                     how_money_left=MoneyLeft.PAID_AFTER_DECEPTION)  # fmt: skip
+    case.answer("how_money_left", MoneyLeft.PAID_AFTER_DECEPTION)
     out = run_ok(case, "draft_bank_complaint")
     asks = out["asks"]
     assert len(asks) == 3 and "help recover the money" in asks[-1]
@@ -401,3 +402,16 @@ def test_how_the_money_left_is_a_fixed_choice_the_model_can_save():
     ]
     result = run(case, "record_facts", how_money_left="phishing")
     assert result.is_error and "how_money_left" in result.content
+
+
+def test_the_tool_says_what_the_letter_lacks_until_the_victim_confirms():
+    case = known_case()
+    assert "not_in_it_yet" not in run_ok(case, "draft_bank_complaint")  # nothing read yet
+    run_ok(case, "record_facts", how_money_left="paid_after_deception")
+    out = run_ok(case, "draft_bank_complaint")
+    assert out["unchanged"] is True and out["not_in_it_yet"].startswith("how the money left.")
+    assert out["asks"] == bank_complaint_requests(known_case().known)  # those of the real letter
+    case.answer("how_money_left", MoneyLeft.PAID_AFTER_DECEPTION)
+    out = run_ok(case, "draft_bank_complaint")
+    assert "not_in_it_yet" not in out and "replaces" in out
+    assert out["asks"] == bank_complaint_requests(case.known)

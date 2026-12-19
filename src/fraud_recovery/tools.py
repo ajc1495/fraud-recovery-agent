@@ -24,19 +24,12 @@ from pydantic_core import to_jsonable_python
 
 from fraud_recovery.case import Case, FactsRejected, FactsUpdate
 from fraud_recovery.case_file import rules_label
+from fraud_recovery.confirm import needs_answer
 from fraud_recovery.contacts import Contact, load_contact_book
 from fraud_recovery.deadlines import CaseFacts, compensation_eligibility, is_older_rules_case
-from fraud_recovery.letters import bank_complaint, bank_complaint_requests
+from fraud_recovery.letters import bank_complaint_requests, save_bank_complaint
 from fraud_recovery.llm import ToolCall, ToolResult, ToolSpec
-from fraud_recovery.outbox import (
-    Draft,
-    DraftKind,
-    OutboxError,
-    OutboxStatus,
-    ProposeArgs,
-    blanks,
-    propose,
-)
+from fraud_recovery.outbox import OutboxError, ProposeArgs, blanks, propose
 from fraud_recovery.planner import Action, format_inr, plan_actions
 from fraud_recovery.rules import load_rule_book
 from fraud_recovery.safety import check_draft
@@ -218,22 +211,20 @@ def propose_action(case: Case, args: ProposeArgs) -> dict[str, object]:
 
 
 def draft_bank_complaint(case: Case, args: NoArgs) -> dict[str, object]:
-    subject, body = bank_complaint(case.known)
-    out: dict[str, object] = {}
-    for draft in case.outbox:
-        pending = draft.kind is DraftKind.BANK_COMPLAINT and draft.status is OutboxStatus.PROPOSED
-        if pending and (draft.subject, draft.body) == (subject, body):
-            out = {"id": draft.id, "status": draft.status, "unchanged": True}
-            break
-    else:
-        proposal, superseded = propose(
-            case.outbox, Draft(kind=DraftKind.BANK_COMPLAINT, subject=subject, body=body)
+    before = {draft.id for draft in case.outbox}
+    draft, superseded = save_bank_complaint(case)
+    out: dict[str, object] = {"id": draft.id, "status": draft.status}
+    if draft.id in before:
+        out["unchanged"] = True
+    if superseded:
+        out["replaces"] = superseded
+    out["asks"] = bank_complaint_requests(case.letter_facts)
+    out["blanks"] = blanks(f"{draft.subject}\n{draft.body}")
+    if needs_answer(case):
+        out["not_in_it_yet"] = (
+            "how the money left. Right after your reply the app asks the victim to confirm it, "
+            "and then updates the letter by itself. Don't ask them about it."
         )
-        out = {"id": proposal.id, "status": proposal.status}
-        if superseded:
-            out["replaces"] = superseded
-    out["asks"] = bank_complaint_requests(case.known)
-    out["blanks"] = blanks(f"{subject}\n{body}")
     out["next"] = (
         "The app shows the victim this letter to approve. It was written from the case file, so "
         "it says only what was saved. Tell them in a sentence what it asks the bank for (asks: "

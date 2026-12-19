@@ -24,6 +24,8 @@ from fraud_recovery.outbox import Proposal
 from fraud_recovery.regime import Regime, regime_for
 
 REQUIRED_FACTS = ("transaction_date", "gross_loss_inr")
+# Facts the model only suggests: no letter states them until the victim confirms (confirm.py).
+CONFIRM_FIRST = frozenset({"how_money_left"})
 # Every fact name, so the `forget` list shows up as an enum in the tool's JSON Schema.
 FactName = Literal[tuple(CaseFacts.model_fields)]  # type: ignore[valid-type]
 
@@ -126,6 +128,8 @@ class Case:
     today: date
     known: dict[str, Any] = field(default_factory=dict)
     outbox: list[Proposal] = field(default_factory=list)  # drafts for the victim to approve
+    # What the victim answered in the app itself, by fact name. None: they aren't sure.
+    answers: dict[str, Any] = field(default_factory=dict)
 
     @property
     def facts(self) -> CaseFacts | None:
@@ -138,6 +142,29 @@ class Case:
     def regime(self) -> Regime | None:
         when = self.known.get("transaction_date")
         return regime_for(when) if when is not None else None
+
+    def confirmed(self, name: str) -> bool:
+        """Whether the saved value is the one the victim confirmed in the app."""
+        return name in self.known and self.answers.get(name) == self.known[name]
+
+    @property
+    def letter_facts(self) -> dict[str, Any]:
+        """The facts a letter may state: all but the ones the victim has yet to confirm."""
+        return {
+            name: value
+            for name, value in self.known.items()
+            if name not in CONFIRM_FIRST or self.confirmed(name)
+        }
+
+    def answer(self, name: str, value: Any) -> None:
+        """The victim's own answer in the app, which wins over what was saved. None: not sure."""
+        if name not in CONFIRM_FIRST:
+            raise ValueError(f"{name} isn't a fact the app asks about")
+        if value is None:
+            self.known = {n: v for n, v in self.known.items() if n != name}
+        else:
+            self.record({name: value})
+        self.answers[name] = self.known.get(name)
 
     def missing(self) -> list[str]:
         """The required facts we don't have yet."""
@@ -174,6 +201,8 @@ class Case:
                 CaseFacts.model_validate(merged)
             except ValidationError as error:
                 raise FactsRejected(_explain(error)) from None
+        for name in forget & self.known.keys():  # taken back, so ask again if it comes back
+            self.answers.pop(name, None)
         self.known = merged
         return list(given)
 

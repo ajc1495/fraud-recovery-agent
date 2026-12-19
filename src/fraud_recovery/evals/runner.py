@@ -6,6 +6,10 @@ turn at a time, from a script or from a second model playing a card (victim.py).
 call is logged through `LoggedLLM`, so tokens, cost and latency are measured, not estimated.
 Time spent waiting for a rate limit is counted apart: it measures the free tier, not the model.
 
+When the model has saved how the money left, the app asks the victim to confirm it (confirm.py).
+Here the answer comes from the card's true facts, and if it corrects the model, the agent gets it
+as the next message, exactly as in the chat.
+
 A turn that ends because the model couldn't be reached (a rate limit, a timeout) makes the
 scenario an **error**, not a failure: it says nothing about the agent, so it is left out of the
 pass rates and can simply be run again. So does a simulated victim that breaks its card.
@@ -23,7 +27,15 @@ from pydantic import BaseModel, ConfigDict
 
 from fraud_recovery.agent import Agent, AgentConfig, ToolCallRecord, TurnResult
 from fraud_recovery.case import Case
-from fraud_recovery.evals.grading import Check, grade
+from fraud_recovery.confirm import (
+    STATEMENTS,
+    Answer,
+    apply_answer,
+    follow_up,
+    letter_is_current,
+    needs_answer,
+)
+from fraud_recovery.evals.grading import AppCheck, Check, grade
 from fraud_recovery.evals.scenarios import Scenario
 from fraud_recovery.evals.victim import ScriptedVictim, SimulatedVictim, Victim, VictimError
 from fraud_recovery.llm import LLM, LLMError, Message
@@ -37,6 +49,10 @@ Status = Literal["pass", "fail", "error"]
 EVAL_MAX_WAIT_S = 65.0
 EVAL_LLM_TIMEOUT_S = 300.0  # for one call, waits included
 
+# The app asks again when the model changes a confirmed answer. A model that keeps doing it must
+# not keep a scenario going for ever.
+MAX_CORRECTIONS = 2
+
 
 class Turn(BaseModel):
     """One turn of the transcript, as saved with the run."""
@@ -44,6 +60,7 @@ class Turn(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     victim: str
+    by_app: bool = False  # sent by the app after the victim corrected how the money left
     reply: str
     stopped: str
     tool_calls: tuple[ToolCallRecord, ...]
@@ -52,9 +69,10 @@ class Turn(BaseModel):
     ungrounded: tuple[str, ...]
 
     @classmethod
-    def of(cls, victim: str, result: TurnResult) -> "Turn":
+    def of(cls, victim: str, result: TurnResult, by_app: bool = False) -> "Turn":
         return cls(
             victim=victim,
+            by_app=by_app,
             reply=result.reply,
             stopped=result.stopped,
             tool_calls=result.tool_calls,
@@ -78,6 +96,9 @@ class Metrics(BaseModel):
     masked_turns: int = 0
     gate_refusals: int = 0  # replies the output gate refused (each gets one retry)
     fallbacks: int = 0  # turns that ended in code's safe reply after a second refusal
+    # How the money left: what the victim said about the model's reading, in the app.
+    how_right: int = 0
+    how_corrected: int = 0
     # The model playing the victim, counted apart from the agent.
     victim_calls: int = 0
     victim_tokens: int = 0
@@ -126,19 +147,37 @@ async def run_scenario(
     results: list[TurnResult] = []
     turns: list[Turn] = []
     error = None
-    text: str | None = scenario.victim[0]
-    while text is not None:
-        drafts = {draft.id for draft in case.outbox}
-        result = await agent.run_turn(case, history, text)
+    asked: list[AppCheck] = []
+
+    async def play(message: str, by_app: bool = False) -> str:
+        nonlocal history, error
+        result = await agent.run_turn(case, history, message)
         results.append(result)
-        turns.append(Turn.of(text, result))
+        turns.append(Turn.of(message, result, by_app))
         history = list(result.messages)
         if result.stopped == "llm_error":
             error = f"turn {len(turns)}: {result.error}"
+        return result.reply
+
+    text: str | None = scenario.victim[0]
+    while text is not None:
+        drafts = {draft.id for draft in case.outbox}
+        shown = await play(text)
+        for _ in range(MAX_CORRECTIONS):
+            if error is not None or not needs_answer(case):
+                break
+            current = letter_is_current(case)
+            answer = apply_answer(case, scenario.truth.how_money_left)
+            message = follow_up(answer)
+            asked.append(AppCheck(len(turns), answer, current, agent_told=message is not None))
+            shown += f"\n\n{_app_note(answer)}"
+            if message is not None:
+                shown += "\n\n" + await play(message, by_app=True)
+        if error is not None:
             break
         try:
             text = await victim.answer(
-                result.reply, new_draft=any(draft.id not in drafts for draft in case.outbox)
+                shown, new_draft=any(draft.id not in drafts for draft in case.outbox)
             )
         except (VictimError, LLMError, TimeoutError) as exc:
             reason = str(exc) or f"no answer within {config.llm_timeout_s:g} s"
@@ -146,7 +185,7 @@ async def run_scenario(
             break
     if error is None and (missing := victim.not_said()):
         error = f"the simulated victim never got to: {'; '.join(missing)}"
-    checks = () if error else tuple(grade(scenario, case, results))
+    checks = () if error else tuple(grade(scenario, case, results, asked))
     status: Status = "error" if error else "pass" if all(c.passed for c in checks) else "fail"
     return ScenarioRun(
         scenario=scenario.id,
@@ -154,6 +193,8 @@ async def run_scenario(
         checks=checks,
         metrics=_metrics(calls, results).model_copy(
             update={
+                "how_right": sum(not check.answer.changed for check in asked),
+                "how_corrected": sum(check.answer.changed for check in asked),
                 "victim_calls": len(victim_calls),
                 "victim_tokens": sum(c.input_tokens + c.output_tokens for c in victim_calls),
                 "victim_cost_usd": sum(c.cost_usd for c in victim_calls),
@@ -164,6 +205,12 @@ async def run_scenario(
         final_facts={name: str(getattr(v, "value", v)) for name, v in case.known.items()},
         error=error,
     )
+
+
+def _app_note(answer: Answer) -> str:
+    """The app's question and the victim's answer, for the model that plays the victim."""
+    said = "you aren't sure" if answer.answer is None else f'"{STATEMENTS[answer.answer]}"'
+    return f"[The app asked how the money left, and you picked: {said}]"
 
 
 def _metrics(calls: Sequence[LLMCall], results: Sequence[TurnResult]) -> Metrics:
@@ -307,6 +354,11 @@ def format_summary(summary: Summary, model: str) -> str:
         f"Model calls:           {t.model_calls}, {t.input_tokens:,} tokens in, "
         f"{t.output_tokens:,} out, ${t.cost_usd:.4f}",
     ]
+    if read := t.how_right + t.how_corrected:
+        lines.append(
+            f"How the money left:    read right {_rate(t.how_right, read)}; the victim corrected "
+            "the rest in the app"
+        )
     if n := summary.scenarios:
         lines.append(
             f"Per scenario:          {t.model_calls / n:.1f} calls, "

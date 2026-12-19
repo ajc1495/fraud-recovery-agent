@@ -212,6 +212,7 @@ Only code moves a case between stages, and only along allowed edges.
 | **Evidence extractor** | Reads screenshots and SMS → strict schema (UTR, amount, time, handle, bank). Facts are marked *unconfirmed* until the user confirms | Quarantined LLM |
 | **Document drafter** 🟨 (bank complaint ✅) | Templates per document type (bank complaint, ombudsman complaint, police complaint, evidence index). The LLM writes only the narrative parts; facts and citations are filled in by code | Code + LLM |
 | **Outbox + approval gate** ✅ (v0) | Every outward-facing step (the bank complaint, the compensation application, the Ombudsman complaint, a reply to the bank) is stored as a *proposed action* with its exact content. It moves to *approved* only when the victim approves that version, and the app then opens it pre-filled in the victim's email app. Every step is logged in `events`. v0 ([`outbox.py`](../src/fraud_recovery/outbox.py), [`commands.py`](../src/fraud_recovery/commands.py)): drafts are immutable, a new one supersedes the pending one, statuses follow a small state machine, approval binds the SHA-256 of the text shown, recipients come only from the email allowlist (blank for the bank), and a turn can never save an approval. In live tests the model put invented claims in all three of its bank-complaint drafts ("I filed on the portal", "I have blocked my UPI", a date in the future), so the bank complaint is now written by code ([`letters.py`](../src/fraud_recovery/letters.py), tool `draft_bank_complaint`): saved facts only, rules cited from the rule cards, `[blanks]` for the rest. The other kinds are still model-written until their templates come (M3) | Code |
+| **Victim confirms how the money left** ✅ | This fact decides the rights and the letter's wording, and it is the only one the model must *judge* rather than copy. The model's value is a suggestion. After the reply that saved it, code shows it as a sentence in the victim's own voice and asks yes or no; "no" lists all four ways and "I'm not sure" ([`confirm.py`](../src/fraud_recovery/confirm.py), `HowCheck` in [`commands.py`](../src/fraud_recovery/commands.py)). Until then no code-written letter states it and no draft can be approved. If the model saved nothing, finding out stays its job, and the app asks only when the victim approves the bank letter. A yes costs no model call. A correction rewrites the waiting letter, withdraws the model's other pending drafts and reaches the agent as the victim's next message. If the model changes the fact later, the app asks again. Anything else the victim types is passed on to the agent, and the question stays open | Code |
 | **Evidence pack builder** | One PDF built from **confirmed** facts: the timeline, a table of the transactions, screenshots, complaint and acknowledgement numbers. It goes with the Ombudsman complaint and any police complaint | Code |
 | **Bank-reply reader** | The victim pastes (or later forwards) the bank's reply. The quarantined extractor turns it into fields (outcome, reasons given, compensation mentioned, documents asked for); code checks them against the rules and the agent drafts the response | Quarantined LLM + code |
 | **Scheduler** | Daily: when a deadline arrives (the bank's time running out, the Ombudsman window opening or closing, a compensation payment due), it **wakes the agent** for that case. The agent re-plans, prepares the next step as a proposed action and notifies the victim (web push or email). Plain reminders for the victim's own deadlines | Code (+ LLM on wake-up) |
@@ -219,7 +220,7 @@ Only code moves a case between stages, and only along allowed edges.
 | **Bank policy search (RAG)** | RBI's rules defer to "the bank's policy" in places (e.g. liability after 5 days, 76M; resolution time, 76Q), and every bank must publish its customer-protection policy (76A). We collect these policies and run **hybrid search** (keywords + embeddings, computed locally for free) so the agent can quote *the victim's own bank's* policy, with a citation | Code (retrieval) + LLM (reading) |
 | **MCP server** ✅ (v0) | Publishes the deterministic core over the Model Context Protocol, so **any** MCP-capable assistant (Claude Desktop, Claude Code, another agent) can give correct RBI deadlines ([`mcp_server.py`](../src/fraud_recovery/mcp_server.py)). Five **read-only** tools: `plan_case` (the dated checklist, or the urgent steps while the date or amount is missing), `check_compensation`, `search_rules`, `get_official_contacts`, `draft_bank_complaint`; resources for the rule cards and the official contacts. **Stateless:** the facts come with every call, go through the same checks as `record_facts`, and nothing is stored, so there are no drafts, no outbox and nothing that sends; the approval gate stays in our app. Each tool is a thin wrapper over the agent's own tool, and parity tests check that both give exactly the same answer. Texts that name the agent's own tools (`record_facts`) are replaced for MCP clients, and a test checks no such name gets through. Transport: stdio for local clients; streamable HTTP can come with deployment (M5). Built on the official MCP Python SDK (a protocol library, not an agent framework). Our own agent keeps calling the same functions in-process | Code |
 
-✅ = built (M1, and the first parts of M2).
+✅ = built (M1 and M2).
 
 **Tools the agent can call.** Built: `get_case`, `record_facts`, `get_action_plan`, `check_compensation`, `search_rules`,
 `get_official_contacts`, `draft_bank_complaint`, `propose_action`. Still to come: `extract_from_evidence`, `draft_document`,
@@ -234,7 +235,9 @@ schema that never raises: errors come back as readable results the model can act
 - `actions`: kind, status (proposed / approved / sent / done…), due date, done date, reference number, citations, the approved content
   and when it was approved
 - `documents`: kind, version, body
-- `events`: an append-only timeline and audit log
+- `answers`: what the victim answered in the app itself (so far, how the money left; null means "not sure")
+- `events`: an append-only timeline and audit log. For an answer it keeps what the model had suggested next to what the
+  victim said, so real cases will show how often the model gets it wrong
 - `messages`
 - `llm_calls`: model, tokens, cost, latency, for observability
 
@@ -264,6 +267,8 @@ schema that never raises: errors come back as readable results the model can act
      sign. In the first evaluation the model typed its own, saying the victim had done things they hadn't.
    - *Grounding*: amounts and dates in a reply that appear nowhere in the case file or the conversation are logged per turn, not yet
      blocked (point 5).
+   - *What was saved*: after each reply, code lists the facts that turn really saved or removed. A model once told the victim
+     "your updates have been recorded" with nothing saved.
    - All patterns run in linear time (a test feeds 20,000-character inputs), so a long paste can't stall a turn.
 3. **Prompt injection.** Scam messages and screenshots are attacker-written text. They go only to a **quarantined extractor** that has
    **no tools** and must output a strict schema. The main agent sees validated fields, never the raw scam text as instructions
@@ -321,6 +326,10 @@ schema that never raises: errors come back as readable results the model can act
   pass rate. Cards are validated on load (true facts must pass the case's own checks; forbidden patterns are tested not to
   match what our own case file tells the model). The harness itself is tested on the fake model, including an "ideal agent"
   that passes two real cards, and mutation-tested.
+- **The app's own question is played too, and can't raise the score.** When the agent has saved how the money left, the
+  played victim confirms or corrects it from the card's truth, and a correction goes to the agent as in the chat. But a
+  wrong reading still fails the scenario (`how_understood`), a fact the agent never saved is still missing, and the letter
+  is judged as it was before the app rewrote it. The summary reports how often the reading was right.
 - **Simulated victims v0, built (M2, [`victim.py`](../src/fraud_recovery/evals/victim.py)):** a scripted victim answers
   whatever it was written to answer, so it never tests whether the agent *asks* well. On five more cards only the first
   message is fixed. A second model plays the rest from a hidden card: how the person is (ashamed, panicking, vague, Hinglish,
@@ -377,7 +386,8 @@ schema that never raises: errors come back as readable results the model can act
   - **Promised a full refund** (smaller model) to a victim who had paid under threat, without asking how the money left.
   - Smaller slips: an internal name shown to the victim, and a date given as a format example.
   - **Across all live runs so far, 6 of 32 saves of how the money left were wrong, and none of the 91 amounts and dates.** That
-    one fact decides the victim's rights and what the letter says, so it needs a safeguard outside the model.
+    one fact decides the victim's rights and what the letter says, so it got a safeguard outside the model: the victim now
+    confirms it (section 6).
   - **The test had faults too,** found by reading both sides: a check that missed the promised refund, a heading counted as a
     question, and a "victim" that said "I paid at a shop" when someone else had. Each is now a check or a test, and the saved
     replies were graded again: the scores in the table above didn't change.
@@ -398,7 +408,7 @@ A small PDF library for the evidence pack (chosen in M3).
 |---|---|---|---|
 | M0 | Repo setup | GitHub repo, project layout, tests and CI green | ✅ |
 | M1 | Rules + deadline core (no LLM) | Rule cards verified from primary sources; deadline engine, Ombudsman window and action planner fully tested for 2027+ frauds, escalation support for older ones; official-contacts allowlist | ✅ |
-| M2 | Agent v0 (command line) | Hand-built loop, tools, case store, safety gates v0, **outbox + approval gate**; **MCP server** for the deterministic tools; eval harness v0 (10 scenarios with scripted victims ✅, code graders ✅, tool calls logged for tool-call accuracy ✅; then a model-played victim) | In progress |
+| M2 | Agent v0 (command line) | Hand-built loop, tools, case store, safety gates v0, **outbox + approval gate**; **MCP server** for the deterministic tools; eval harness v0 (10 scenarios with scripted victims ✅, code graders ✅, tool calls logged for tool-call accuracy ✅, a model-played victim ✅); the victim confirms how the money left ✅ | ✅ |
 | M3 | Evidence, documents + bank policies | Quarantined screenshot extraction; drafted complaints with citations; **evidence pack PDF**; the Ombudsman complaint ready to send by email; banks' grievance contacts verified; extraction eval; **bank-policy RAG** (collect policies, chunk, hybrid search, retrieval eval) | |
 | M4 | Long-running cases | The scheduler **wakes the agent** on deadline days; it re-plans, prepares the next step and notifies the victim; reading pasted bank replies; escalation; the proactive-work eval on simulated case timelines | |
 | M5 | Product + deploy | Web UI with the approval screen, accounts, notifications (web push or email), the share-to-email flow for attachments, privacy hardening, Docker, deployed | |
@@ -433,6 +443,8 @@ from day one, and a monthly spend cap in code refuses to run past it.
 - **RBI's own chatbot may overlap at the ombudsman stage:** our value is the whole journey, especially the first 5 days.
 - **Rules change:** versioned rule cards with effective dates make updates cheap.
 - **Bank contact data goes stale:** each contact stores its source and the date it was checked; a check job flags old entries.
+- **A quick "yes" to a wrong reading:** a scared victim may agree without reading. The question is one short sentence in
+  their own voice, and the letter they approve says it again; whether people really read it needs testing with real users (M5).
 - **A wrong draft sent with a quick tap:** facts in drafts come from confirmed case data, not the LLM; the approval screen highlights the key
   facts; the evaluation measures draft accuracy.
 - **Attachments in v1:** a pre-filled email can't carry files, so the evidence pack is added by hand (download or share). Sending through
@@ -450,4 +462,8 @@ from day one, and a monthly spend cap in code refuses to run past it.
 5. **Rule cards are data** (TOML, validated on load), each tied to its source and the date it was checked; not reviewed by a lawyer.
 6. **No agent framework in the product:** the loop is hand-built so every part can be explained. A framework port is only an optional comparison.
 7. **The MCP server is stateless and read-only:** facts in, plan out, nothing stored and nothing sent. Anything that keeps a case or
-   sends a message stays in our app, behind the approval gate.
+   sends a message stays in our app, behind the approval gate. Its letter tool tells the client to check with the victim how
+   the money left.
+8. **What the model must judge, the victim confirms.** Facts the victim states (amounts, dates) are saved directly; how the
+   money left, which the model infers, counts as a suggestion until the victim says yes. A check of the wording by code
+   was the alternative: cheaper for the victim, but it can't tell "he scared me into sharing a code" from a forced payment.

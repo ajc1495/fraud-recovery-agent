@@ -2,6 +2,7 @@
 model runs in an empty temporary folder."""
 
 import asyncio
+import io
 from datetime import date
 
 import pytest
@@ -152,3 +153,23 @@ def test_an_unknown_case_id_is_a_setup_problem(no_key, monkeypatch, capsys):
     code = cli.main(["chat", "--case", "nope", "--db", str(no_key / "cases.db")])
     assert code == 2
     assert "no case with id 'nope'" in capsys.readouterr().out
+
+
+def test_the_chat_command_asks_how_the_money_left_and_saves_the_answer(no_key, monkeypatch, capsys):
+    class FakeModel(FakeLLM):
+        async def aclose(self) -> None:
+            pass
+
+    facts = {"how_money_left": "paid_under_threat"}
+    save = AssistantMessage(tool_calls=(ToolCall(id="c1", name="record_facts", arguments=facts),))
+    llm = FakeModel([save, AssistantMessage(text="I'm sorry.")])
+    monkeypatch.setattr(cli, "make_llm", lambda *args, **options: llm)
+    monkeypatch.setattr("sys.stdin", io.StringIO("they threatened me\nyes\nexit\n"))
+    db = str(no_key / "cases.db")
+    assert cli.main(["chat", "--today", "2027-01-04", "--db", db]) == 0
+    shown = capsys.readouterr().out
+    assert 'I understood: "I made the payment myself, because someone threatened me."' in shown
+    store = CaseStore(db)
+    [summary] = store.list_cases()
+    assert store.load(summary.id, TODAY)[0].confirmed("how_money_left")
+    store.close()

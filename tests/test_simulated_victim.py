@@ -676,3 +676,18 @@ def test_eval_lists_the_simulated_cards(capsys):
     assert cli.main(["eval", "--simulated", "--list"]) == 0
     out = capsys.readouterr().out
     assert len(out.strip().splitlines()) == 5 and "up to 8 messages" in out
+
+
+def test_the_simulated_victim_hears_what_the_app_asked():
+    wrong = asks("record_facts", transaction_date="2027-01-02", how_money_left="paid_under_threat")
+    agent = [*OTP_AGENT[:2], wrong, says("You paid under threat."), says("I see now."),
+             *OTP_AGENT[4:]]  # fmt: skip
+    result, player = run(OTP, agent, OTP_VICTIM)
+    assert failed(result) == {"how_understood"}
+    shown = player.requests[1].messages[-1].text
+    assert (
+        "You paid under threat.\n\n[The app asked how the money left, and you picked: "
+        '"Someone else took the money, with a code, PIN or password I was tricked into giving."]'
+        "\n\nI see now."
+    ) in shown
+    assert "The app asked" not in player.requests[0].messages[-1].text

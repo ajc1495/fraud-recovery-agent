@@ -32,7 +32,7 @@ from pydantic_core import to_jsonable_python
 from fraud_recovery import tools as agent_tools
 from fraud_recovery.case import Case, FactFields, FactsRejected
 from fraud_recovery.case_file import rules_label
-from fraud_recovery.letters import bank_complaint, bank_complaint_requests
+from fraud_recovery.letters import bank_complaint, bank_complaint_requests, how_sentence
 from fraud_recovery.outbox import blanks
 from fraud_recovery.planner import plan_actions, urgent_actions
 from fraud_recovery.regime import to_ist_date
@@ -187,8 +187,13 @@ def draft_bank_complaint(facts: FactFields, today: Today = None) -> dict[str, An
     victim to fill in. Nothing is sent: the victim sends it themselves."""
     case = _case(facts, today)
     subject, body = bank_complaint(case.known)
+    # Our app asks the victim itself (confirm.py). Here only the client can, so it is told to.
+    says_how = how_sentence(case.known)
+    check = f'Read this line to the victim and ask if it is true: "{says_how}" It decides their '
+    check += "rights. If it isn't true, correct how_money_left and write the letter again."
     return _json(
         {
+            "check_first": None if says_how is None else check,
             "subject": subject,
             "body": body,
             "asks": bank_complaint_requests(case.known),

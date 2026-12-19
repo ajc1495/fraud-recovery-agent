@@ -1,14 +1,30 @@
-"""The victim's side of the outbox: slash commands typed in the chat.
+"""The victim's side of the app: the outbox commands, and the question about how the money left.
 
-These lines never reach the model. Approving happens here, in plain code: the victim reads the
-full draft, types "yes", and the store records the approval of that exact text (its hash). The
-model only learns the outcome from the case file on its next call.
+Lines starting with "/" never reach the model. Approving happens here, in plain code: the victim
+reads the full draft, types "yes", and the store records the approval of that exact text (its
+hash). The model only learns the outcome from the case file on its next call.
+
+`HowCheck` asks the victim to confirm how the money left (why: confirm.py). Nothing can be
+approved while that question is open.
 """
 
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from datetime import date
+from decimal import Decimal
+from enum import Enum
 
 from fraud_recovery.case import Case
+from fraud_recovery.confirm import (
+    FACT,
+    NOT_SURE,
+    STATEMENTS,
+    apply_answer,
+    follow_up,
+    needs_answer,
+)
+from fraud_recovery.deadlines import MoneyLeft, format_day
+from fraud_recovery.letters import bank_complaint
 from fraud_recovery.outbox import (
     DraftKind,
     OutboxError,
@@ -18,6 +34,7 @@ from fraud_recovery.outbox import (
     check_transition,
     mailto_link,
 )
+from fraud_recovery.planner import format_inr
 from fraud_recovery.store import CaseStore
 
 HELP = """\
@@ -54,8 +71,96 @@ APPROVE_QUESTION = (
 )
 
 
+YES = frozenset({"yes", "y", "yeah", "yep", "right", "correct", "haan", "han", "haa", "ha", "ji"})
+NO = frozenset({"no", "n", "nope", "wrong", "nahi", "nahin"})
+
+
+class HowCheck:
+    """Asks the victim how the money left, when it has to be confirmed. Call it after a turn.
+
+    Returns what the agent should hear next, or None: the victim's answer when it changed the
+    case, or whatever they typed instead of an answer (a worried victim may ask something else;
+    that must not get lost). The question then comes back after the next reply.
+    """
+
+    def __init__(
+        self,
+        store: CaseStore,
+        case_id: str,
+        case: Case,
+        ask: Callable[[str], str] = input,
+        say: Callable[[str], None] = print,
+    ) -> None:
+        self.store = store
+        self.case_id = case_id
+        self.case = case
+        self.ask = ask
+        self.say = say
+
+    def __call__(self, for_letter: bool = False) -> str | None:
+        if not needs_answer(self.case, for_letter):
+            return None
+        try:
+            return self._check()
+        except EOFError:  # input ended: still open, so it is asked next time
+            return None
+
+    def _check(self) -> str | None:
+        suggested: MoneyLeft | None = self.case.known.get(FACT)
+        self.say("\nOne thing to check, because your rights and your letter depend on it.")
+        if suggested is not None:
+            self.say(f'I understood: "{STATEMENTS[suggested]}"')
+            typed = self.ask("Is that right? Type yes or no: ").strip()
+            word = typed.lower().strip(" .!")
+            if word in YES:
+                return self._save(suggested)
+            if word not in NO:
+                return self._later(typed)
+        self.say("How did the money leave your account?")
+        options = [*STATEMENTS.items(), (None, NOT_SURE)]
+        for number, (_, text) in enumerate(options, start=1):
+            self.say(f"  {number}. {text}")
+        typed = self.ask(f"Type a number from 1 to {len(options)}: ").strip()
+        picked = typed.strip(" .)")
+        if not (picked.isascii() and picked.isdigit() and 1 <= int(picked) <= len(options)):
+            return self._later(typed)
+        return self._save(options[int(picked) - 1][0])
+
+    def _later(self, typed: str) -> str | None:
+        self.say("I'll ask again later. Until then, no letter says how the money left.")
+        return typed or None
+
+    def _save(self, how: MoneyLeft | None) -> str | None:
+        before = {draft.id for draft in self.case.outbox}
+        answer = apply_answer(self.case, how)
+        self.store.save_answer(self.case_id, self.case, answer)
+        self.say(
+            "Thank you. No letter will say how the money left." if how is None else "Thank you."
+        )
+        if answer.letter is not None:
+            self.say("Your letter to the bank is updated with this.")
+        for line in new_draft_lines(before, self.case):
+            self.say(line)
+        if answer.withdrawn:
+            self.say(
+                f"  [withdrawn, because it may say this wrongly: {', '.join(answer.withdrawn)}]"
+            )
+        for draft in self.case.outbox:
+            if (
+                draft.kind is DraftKind.BANK_COMPLAINT
+                and draft.status is OutboxStatus.APPROVED
+                and (draft.subject, draft.body) != bank_complaint(self.case.letter_facts)
+            ):
+                self.say(
+                    f"  [the letter you approved earlier ({draft.id}) doesn't have this: ask for "
+                    "a new one before you send it]"
+                )
+        return follow_up(answer)
+
+
 class OutboxCommands:
-    """Handles one slash-command line. Call it with the line the victim typed."""
+    """Handles one slash-command line. Call it with the line the victim typed. Returns what the
+    agent should hear next, if the command led to that (see HowCheck)."""
 
     def __init__(
         self,
@@ -72,7 +177,8 @@ class OutboxCommands:
         self.ask = ask
         self.say = say
         self.open_link = open_link
-        self._commands: dict[str, Callable[[str], None]] = {
+        self.check_how = HowCheck(store, case_id, case, ask, say)
+        self._commands: dict[str, Callable[[str], str | None]] = {
             "outbox": self.list_drafts,
             "show": self.show,
             "approve": self.approve,
@@ -82,16 +188,17 @@ class OutboxCommands:
             "help": lambda _: self.say(HELP),
         }
 
-    def __call__(self, line: str) -> None:
+    def __call__(self, line: str) -> str | None:
         name, _, argument = line.removeprefix("/").strip().partition(" ")
         command = self._commands.get(name.lower())
         if command is None:
             self.say(f"Unknown command /{name}.\n{HELP}")
-            return
+            return None
         try:
-            command(argument.strip())
+            return command(argument.strip())
         except OutboxError as exc:
             self.say(f"Not done: {exc}.")
+            return None
         finally:
             # The agent reads the outbox from the case, so it must match the database.
             self.case.outbox[:] = self.store.outbox(self.case_id)
@@ -112,21 +219,33 @@ class OutboxCommands:
         for line in draft_lines(self._draft(draft_id)):
             self.say(line)
 
-    def approve(self, draft_id: str) -> None:
+    def approve(self, draft_id: str) -> str | None:
         draft = self._draft(draft_id)
         check_transition(draft.status, OutboxStatus.APPROVED)  # before asking, not after
+        message = None
+        for_letter = draft.kind is DraftKind.BANK_COMPLAINT
+        if needs_answer(self.case, for_letter):  # a letter must not go out while this is open
+            message = self.check_how(for_letter)
+            if needs_answer(self.case, for_letter):
+                self.say("Not approved: your answer to that comes first.")
+                return message
+            draft = self._draft(draft_id)
+            if draft.status is not OutboxStatus.PROPOSED:
+                self.say(f"Draft {draft.id} no longer fits your answer. Read the new one first.")
+                return message
         for line in draft_lines(draft):
             self.say(line)
         answer = self.ask(APPROVE_QUESTION)
         if answer.strip().lower() != "yes":
             self.say("Not approved. Tell the agent what to change, or /approve it later.")
-            return
+            return message
         # The hash of the text shown above: if the stored text differs, the store refuses.
         approved = self.store.decide(
             self.case_id, draft.id, OutboxStatus.APPROVED, approved_hash=draft.content_hash
         )
         self.say("Approved. The app doesn't send anything: you send it yourself.")
         self.say(_how_to_send(approved))
+        return message
 
     def reject(self, draft_id: str) -> None:
         draft = self.store.decide(self.case_id, self._draft(draft_id).id, OutboxStatus.REJECTED)
@@ -191,3 +310,54 @@ def _how_to_send(draft: Proposal) -> str:
         f"{where} /open {draft.id} opens your email app with it filled in. "
         f"After sending, type /sent {draft.id}."
     )
+
+
+# The facts in the victim's words, for the line that shows what was really saved.
+FACT_LABELS = {
+    "transaction_date": "date of the fraud",
+    "last_transaction_date": "last day of the fraud",
+    "gross_loss_inr": "amount lost",
+    "recovered_inr": "amount you got back",
+    "cross_border": "paid to someone abroad",
+    "credit_card": "by credit card",
+    "victim_is_individual": "an individual's account",
+    "compensation_claimed_before": "claimed RBI's compensation before",
+    "reported_to_bank_on": "reported to the bank on",
+    "bank_complaint_number": "the bank's complaint number",
+    "reported_to_ncrp_on": "reported to 1930 or cybercrime.gov.in on",
+    "compensation_applied_on": "applied for compensation on",
+    "compensation_received_on": "compensation received on",
+    "bank_replied_on": "the bank replied on",
+    "bank_outcome": "the bank's answer",
+    "ombudsman_filed_on": "complained to the Ombudsman on",
+}
+
+
+def saved_line(before: Mapping[str, object], case: Case) -> str | None:
+    """What the last turn really saved. Seen live: "your updates have been recorded", with
+    nothing saved. How the money left isn't here, because HowCheck asks about it."""
+    saved = [
+        f"{label}: {_plain(case.known[name])}"
+        for name, label in FACT_LABELS.items()
+        if name in case.known and case.known[name] != before.get(name)
+    ]
+    removed = [FACT_LABELS[n] for n in before if n in FACT_LABELS and n not in case.known]
+    parts = []
+    if saved:
+        parts.append(f"saved in your case: {'; '.join(saved)}")
+    if removed:
+        parts.append(f"removed: {', '.join(removed)}")
+    return f"  [{'. '.join(parts)}]" if parts else None
+
+
+def _plain(value: object) -> str:
+    match value:
+        case bool():
+            return "yes" if value else "no"
+        case date():
+            return format_day(value)
+        case Decimal():
+            return format_inr(value)
+        case Enum():
+            return str(value.value).replace("_", " ")
+    return str(value)

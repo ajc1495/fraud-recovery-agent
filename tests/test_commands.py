@@ -7,7 +7,9 @@ import pytest
 
 from fraud_recovery import cli
 from fraud_recovery.agent import Agent
-from fraud_recovery.commands import OutboxCommands, blanks, draft_lines
+from fraud_recovery.case import CONFIRM_FIRST
+from fraud_recovery.commands import FACT_LABELS, OutboxCommands, blanks, draft_lines
+from fraud_recovery.deadlines import CaseFacts
 from fraud_recovery.llm import AssistantMessage, FakeLLM, ToolCall
 from fraud_recovery.outbox import OutboxStatus, Proposal
 from fraud_recovery.store import CaseStore
@@ -146,6 +148,8 @@ def chat(store, case_id, llm, *lines):
         cli.chat(
             agent, victim.case, runner, victim.ask, victim.said.append,
             history=victim.history, on_command=victim.commands,
+            on_turn=lambda result: store.save_turn(case_id, victim.case, result),
+            on_check=victim.commands.check_how,
         )  # fmt: skip
     return victim
 
@@ -208,3 +212,229 @@ def test_the_approve_question_asks_the_victim_to_check_every_sentence(store):
         "You send this under your name, so check that every sentence is true.\n"
         "Approve exactly this text? Type yes to approve: "
     ]
+
+
+# ------------------------------------------------------------------ how the money left
+
+THREAT = "I made the payment myself, because someone threatened me."
+TRICKED = "Someone else took the money, with a code, PIN or password I was tricked into giving."
+
+
+def save_call(**facts) -> AssistantMessage:
+    return AssistantMessage(tool_calls=(ToolCall(id="s1", name="record_facts", arguments=facts),))
+
+
+LETTER_CALL = AssistantMessage(
+    tool_calls=(ToolCall(id="l1", name="draft_bank_complaint", arguments={}),)
+)
+
+
+def with_reading(store, *calls, how="paid_under_threat") -> str:
+    """A saved case in which the model read how the money left, and then made these calls."""
+    case_id = store.create_case()
+    case, history = store.load(case_id, TODAY)
+    facts = {"transaction_date": "2027-01-03", "gross_loss_inr": 15000}
+    if how is not None:
+        facts["how_money_left"] = how
+    llm = FakeLLM([save_call(**facts), *calls, AssistantMessage(text="ok")])
+    result = asyncio.run(Agent(llm, default_registry()).run_turn(case, history, "hi"))
+    store.save_turn(case_id, case, result)
+    return case_id
+
+
+def check(store, case_id, *lines) -> tuple[Victim, str | None]:
+    victim = Victim(store, case_id, *lines)
+    return victim, victim.commands.check_how()
+
+
+def saved_how(store, case_id) -> str | None:
+    return store.load(case_id, TODAY)[0].known.get("how_money_left")
+
+
+@pytest.mark.parametrize("word", ["yes", "Y", " Yes. ", "haan", "correct!"])
+def test_yes_confirms_the_reading_without_a_message_to_the_agent(store, word):
+    case_id = with_reading(store)
+    victim, message = check(store, case_id, word)
+    assert message is None
+    assert f'I understood: "{THREAT}"' in victim.text
+    assert "How did the money leave your account?" not in victim.text
+    case, _ = store.load(case_id, TODAY)
+    assert case.confirmed("how_money_left")
+    assert check(store, case_id)[0].said == []  # not asked again
+
+
+def test_no_shows_every_way_and_the_pick_corrects_the_case(store):
+    case_id = with_reading(store, LETTER_CALL)
+    old = store.outbox(case_id)[0]
+    victim, message = check(store, case_id, "no", "2")
+    assert f"  2. {TRICKED}" in victim.said
+    assert "  5. I'm not sure, or it was something else." in victim.said
+    assert message == f"I checked this in the app: {TRICKED} What does that mean for me?"
+    assert saved_how(store, case_id) == "credentials_tricked"
+    [was, new] = store.outbox(case_id)
+    assert (was.id, was.status, new.status) == (
+        old.id, OutboxStatus.SUPERSEDED, OutboxStatus.PROPOSED)  # fmt: skip
+    assert "Your letter to the bank is updated with this." in victim.said
+    assert f"/show {new.id}" in victim.text
+
+
+def test_not_sure_takes_the_reading_back(store):
+    case_id = with_reading(store)
+    victim, message = check(store, case_id, "no", "5")
+    assert message == "I'm not sure how the money left my account."
+    assert saved_how(store, case_id) is None
+    assert victim.said[-1] == "Thank you. No letter will say how the money left."
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [("will the police come?",), ("no", "will the police come?"), ("no", "6"), ("no", "0"),
+     ("no", "²"), ("",), ("no", "")],
+)  # fmt: skip
+def test_anything_else_leaves_it_open_and_is_not_lost(store, lines):
+    case_id = with_reading(store)
+    victim, message = check(store, case_id, *lines)
+    assert message == (lines[-1] or None)  # goes to the agent as the victim's next message
+    assert "I'll ask again later." in victim.text
+    case, _ = store.load(case_id, TODAY)
+    assert saved_how(store, case_id) == "paid_under_threat" and not case.confirmed("how_money_left")
+
+
+def test_input_that_ends_leaves_it_open(store):
+    case_id = with_reading(store)
+    assert check(store, case_id)[1] is None
+    assert not store.load(case_id, TODAY)[0].answers
+
+
+def test_a_correction_says_which_message_is_withdrawn(store):
+    case_id = with_reading(store, draft_call())
+    draft_id = store.outbox(case_id)[0].id
+    victim, message = check(store, case_id, "no", "2")
+    assert f"  [withdrawn, because it may say this wrongly: {draft_id}]" in victim.said
+    assert "Please write the other message" in message
+    assert store.outbox(case_id)[0].status is OutboxStatus.SUPERSEDED
+
+
+def test_a_letter_approved_without_the_answer_gets_a_warning(store):
+    case_id = with_reading(store, LETTER_CALL, how=None)
+    draft_id = store.outbox(case_id)[0].id
+    victim = Victim(store, case_id, "5", "yes")  # not sure, then approves
+    victim.commands(f"/approve {draft_id}")
+    assert store.outbox(case_id)[0].status is OutboxStatus.APPROVED
+    llm = FakeLLM([save_call(how_money_left="credentials_tricked"), AssistantMessage(text="ok")])
+    victim = chat(store, case_id, llm, "I told him the OTP", "yes")
+    assert f"the letter you approved earlier ({draft_id}) doesn't have this" in victim.text
+
+
+# ------------------------------------------------------------------ approving waits for it
+
+
+def test_nothing_is_approved_while_the_reading_is_open(store):
+    case_id = with_reading(store, draft_call())
+    draft_id = store.outbox(case_id)[0].id
+    victim = Victim(store, case_id, "what is this?", "yes")
+    assert victim.commands(f"/approve {draft_id}") == "what is this?"
+    assert victim.said[-1] == "Not approved: your answer to that comes first."
+    assert BODY not in victim.text
+    assert store.outbox(case_id)[0].status is OutboxStatus.PROPOSED
+
+
+def test_a_confirmed_reading_goes_on_to_the_approval(store):
+    case_id = with_reading(store, draft_call())
+    draft_id = store.outbox(case_id)[0].id
+    victim = Victim(store, case_id, "yes", "yes")
+    assert victim.commands(f"/approve {draft_id}") is None
+    assert store.outbox(case_id)[0].status is OutboxStatus.APPROVED
+
+
+def test_a_letter_rewritten_by_the_answer_must_be_read_first(store):
+    case_id = with_reading(store, LETTER_CALL)
+    draft_id = store.outbox(case_id)[0].id
+    victim = Victim(store, case_id, "yes", "yes")
+    victim.commands(f"/approve {draft_id}")
+    new = victim.case.outbox[-1]
+    assert victim.said[-1] == (
+        f"Draft {draft_id} no longer fits your answer. Read the new one first."
+    )
+    assert new.status is OutboxStatus.PROPOSED
+    victim.commands(f"/approve {new.id}")  # the second "yes"
+    assert store.outbox(case_id)[-1].status is OutboxStatus.APPROVED
+    assert "under threat" in store.outbox(case_id)[-1].body
+
+
+def test_the_letter_is_not_approved_before_the_victim_was_asked(store):
+    # Nothing was ever saved about it, so the app asks itself, without a suggestion.
+    case_id = with_reading(store, LETTER_CALL, how=None)
+    draft_id = store.outbox(case_id)[0].id
+    assert check(store, case_id)[0].said == []  # not after a reply: there the agent asks
+    victim = Victim(store, case_id, "2")
+    message = victim.commands(f"/approve {draft_id}")
+    assert "I understood" not in victim.text
+    assert message.startswith("I checked this in the app: Someone else took the money, with a code")
+    assert store.outbox(case_id)[0].status is OutboxStatus.SUPERSEDED
+
+
+def test_other_messages_need_no_answer_when_nothing_was_read(store):
+    case_id = with_reading(store, draft_call(), how=None)
+    draft_id = store.outbox(case_id)[0].id
+    victim = Victim(store, case_id, "yes")
+    victim.commands(f"/approve {draft_id}")
+    assert store.outbox(case_id)[0].status is OutboxStatus.APPROVED
+
+
+# ------------------------------------------------------------------ in the chat
+
+
+def test_a_correction_reaches_the_agent_as_the_next_message(store):
+    case_id = store.create_case()
+    llm = FakeLLM(
+        [
+            save_call(how_money_left="paid_under_threat"),
+            AssistantMessage(text="You paid under threat."),
+            AssistantMessage(text="Then other rules apply."),
+        ]
+    )
+    victim = chat(store, case_id, llm, "he scared me into telling the OTP", "no", "2")
+    message = f"I checked this in the app: {TRICKED} What does that mean for me?"
+    assert f"\nYou: {message}" in victim.said
+    assert llm.requests[-1].messages[-1].text.startswith(message)
+    assert "Agent: Then other rules apply." in victim.text
+    assert "(confirmed by the victim)" in llm.requests[-1].system
+
+
+def test_a_yes_starts_no_turn(store):
+    llm = FakeLLM([save_call(how_money_left="paid_under_threat"), AssistantMessage(text="Sorry.")])
+    victim = chat(store, store.create_case(), llm, "they threatened me", "yes")
+    assert len(llm.requests) == 2 and victim.said[-1].startswith("\n2 model calls")
+
+
+def test_a_command_can_send_a_message_to_the_agent(store):
+    case_id = with_reading(store, LETTER_CALL, how=None)
+    draft_id = store.outbox(case_id)[0].id
+    llm = FakeLLM([AssistantMessage(text="Your letter says so now.")])
+    victim = chat(store, case_id, llm, f"/approve {draft_id}", "2")
+    assert "Agent: Your letter says so now." in victim.text
+
+
+def test_the_chat_shows_what_was_really_saved(store):
+    llm = FakeLLM(
+        [
+            save_call(transaction_date="2027-01-03", gross_loss_inr=40000, credit_card=False,
+                      how_money_left="paid_under_threat", reported_to_bank_on="2027-01-04"),
+            AssistantMessage(text="Saved."),
+            AssistantMessage(text="Your updates have been recorded."),  # seen live: untrue
+            save_call(gross_loss_inr=45000, forget=["reported_to_bank_on"]),
+            AssistantMessage(text="Changed."),
+        ]
+    )  # fmt: skip
+    victim = chat(store, store.create_case(), llm, "a", "yes", "b", "c")
+    shown = [line for line in victim.said if line.startswith(("  [saved", "  [removed"))]
+    assert shown == [
+        "  [saved in your case: date of the fraud: 3 Jan 2027; amount lost: ₹40,000; by credit "
+        "card: no; reported to the bank on: 4 Jan 2027]",
+        "  [saved in your case: amount lost: ₹45,000. removed: reported to the bank on]",
+    ]
+
+
+def test_every_fact_has_a_label_or_is_asked_about():
+    assert set(FACT_LABELS) | CONFIRM_FIRST == set(CaseFacts.model_fields)
