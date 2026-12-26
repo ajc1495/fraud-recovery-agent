@@ -9,10 +9,12 @@
     python -m fraud_recovery policies fetch | build                        (the banks' policies)
     python -m fraud_recovery policies search hdfc "reported after 5 days"
     python -m fraud_recovery policies eval                                 (measure the search)
+    python -m fraud_recovery evidence eval                                 (measure the SMS reader)
 
 In the chat, lines starting with "/" are commands for the app, not messages to the agent:
 /outbox, /show, /approve and the rest let the victim read and approve the drafts the agent
-writes (see commands.py). Type /help for the list.
+writes (see commands.py); /sms and /screenshot add their bank's messages (evidence_flow.py).
+Type /help for the list.
 
 `--today` pretends it is another day, so the rules for frauds from 1 Jan 2027 can be tried
 before that date arrives. Cases are saved in a local SQLite database (`--db`, by default
@@ -34,6 +36,10 @@ from fraud_recovery.case import Case
 from fraud_recovery.commands import HowCheck, OutboxCommands, new_draft_lines, saved_line
 from fraud_recovery.config import GROQ_MODELS, PROVIDERS, ConfigError, make_llm
 from fraud_recovery.deadlines import format_day
+from fraud_recovery.evals.evidence import SETS as EVIDENCE_SETS
+from fraud_recovery.evals.evidence import evaluate as evaluate_evidence
+from fraud_recovery.evals.evidence import format_report as format_evidence_report
+from fraud_recovery.evals.evidence import load_cases as load_evidence_cases
 from fraud_recovery.evals.retrieval import SETS, K, check_questions, evaluate, load_questions
 from fraud_recovery.evals.runner import (
     EVAL_LLM_TIMEOUT_S,
@@ -46,6 +52,7 @@ from fraud_recovery.evals.runner import (
     summarize,
 )
 from fraud_recovery.evals.scenarios import ScenarioError, load_scenarios, select
+from fraud_recovery.evidence_flow import EvidenceCommands
 from fraud_recovery.llm import Message, Usage
 from fraud_recovery.llm_log import LoggedLLM
 from fraud_recovery.regime import IST
@@ -210,6 +217,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     search.add_argument("question")
     search.add_argument("--mode", default="both", choices=["keywords", "meaning", "both"])
     steps.add_parser("eval", help="measure the search on questions with known answers")
+    evidence = commands.add_parser("evidence", help="the reader of the victim's SMS")
+    evidence.add_subparsers(dest="step", required=True).add_parser(
+        "eval", help="measure it on made-up messages with known payments"
+    )
     return parser.parse_args(argv)
 
 
@@ -223,6 +234,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_eval(args)
     if args.command == "policies":
         return run_policies(args)
+    if args.command == "evidence":
+        return run_evidence_eval()
     try:
         model = make_llm(args.provider, args.model)
     except ConfigError as exc:
@@ -252,7 +265,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 show_tools=not args.hide_tools,
                 history=history,
                 on_turn=lambda result: store.save_turn(case_id, case, result),
-                on_command=OutboxCommands(store, case_id, case),
+                on_command=OutboxCommands(
+                    store, case_id, case, more=EvidenceCommands(store, case_id, case).commands
+                ),
                 on_check=HowCheck(store, case_id, case),
             )
         except KeyboardInterrupt:
@@ -344,6 +359,17 @@ def run_eval(args: argparse.Namespace) -> int:
     print("\n" + format_summary(summarize(runs), model.model))
     print(f"\nSaved with the full transcripts in {args.out}")
     return 0
+
+
+def run_evidence_eval() -> int:
+    """Both sets of made-up messages; fails if any kind, amount, date or reference is wrong."""
+    failed = False
+    for which in EVIDENCE_SETS:
+        cases = load_evidence_cases(which)
+        report = evaluate_evidence(cases)
+        print("\n".join(format_evidence_report(which, cases, report)))
+        failed |= report.critical_wrong > 0
+    return 1 if failed else 0
 
 
 def run_policies(args: argparse.Namespace) -> int:

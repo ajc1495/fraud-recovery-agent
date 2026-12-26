@@ -51,6 +51,10 @@ Commands (only the app sees these; the agent never does):
   /reject ID     say no to a draft; then tell the agent what to change
   /open ID       open an approved draft in your email app, filled in
   /sent ID       note that you sent an approved draft
+  /sms           paste your bank's SMS about the payments; the app reads them
+  /screenshot F  read a screenshot of a payment (F: its file), on this computer only
+  /evidence      list what you added, and the payments found in it
+  /review        check the payments found; /review p2 checks p2 again
   /help          this list
   exit           stop (the case is saved)"""
 
@@ -182,6 +186,7 @@ class OutboxCommands:
         say: Callable[[str], None] = print,
         open_link: Callable[[str], object] = webbrowser.open,
         letters_dir: Path | None = None,
+        more: Mapping[str, Callable[[str], str | None]] | None = None,
     ) -> None:
         self.store = store
         self.case_id = case_id
@@ -203,6 +208,7 @@ class OutboxCommands:
             "open": self.open,
             "sent": self.sent,
             "help": lambda _: self.say(HELP),
+            **(more or {}),  # the evidence commands (evidence_flow.py)
         }
 
     def __call__(self, line: str) -> str | None:

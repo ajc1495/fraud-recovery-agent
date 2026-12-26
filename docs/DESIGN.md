@@ -141,7 +141,8 @@ occurrence", for each transaction (76M); for compensation, the text says the sam
   date). The plan follows the older rules and says the later payments fall under the 2026 rules; the letter asks the bank to apply them.
   The Ombudsman window opens after the longer of the two bank times and its "file by" date counts from the shorter one.
 
-We don't record each payment (more precise, but heavy to collect in a chat); M3's evidence extraction may add that.
+Since M3 the victim can also add their bank's SMS and screenshots: code reads each payment, the victim confirms it, and the first and last
+day, the total and the money given back can come from the confirmed payments (section 6, the evidence reader).
 
 **Design consequence:** the rules are **versioned data selected by the transaction date**, not text the LLM remembers.
 
@@ -170,7 +171,7 @@ Anthropic's "Building effective agents", and it's easier to test than one giant 
  │          │                                                           │
  │   ┌──────┴──────────────────────────────────────────────────────┐    │
  │   │ Case store · Rules KB · Deadline engine · Official contacts │    │
- │   │ Evidence extractor (quarantined LLM, no tools)              │    │
+ │   │ Evidence reader (rules + local OCR, no model)               │    │
  │   │ Document drafter · Evidence pack builder                    │    │
  │   │ Outbox: the agent can only PROPOSE an outward action        │    │
  │   └─────────────────────────────────────────────────────────────┘    │
@@ -209,7 +210,7 @@ Only code moves a case between stages, and only along allowed edges.
 | **Deadline engine** ✅ | From the facts and the regime: every deadline as an exact date, the compensation check, and the Ombudsman window. Older-rule working-day windows are explained, not computed | Code, unit-tested |
 | **Action planner** ✅ | From the facts, rules and deadlines: the victim's ordered checklist (to do, overdue, waiting, not yet, missed, done), each item with dates, rule citations and official contacts | Code |
 | **Official contacts** ✅ (v0) | Verified allowlist: 1930, cybercrime.gov.in, cms.rbi.org.in, crpc@rbi.org.in, RBI's 14448. Each bank's grievance email and nodal-officer contacts come next, from the banks' official sites, with source and date checked | Code (data) |
-| **Evidence extractor** | Reads screenshots and SMS → strict schema (UTR, amount, time, handle, bank). Facts are marked *unconfirmed* until the user confirms | Quarantined LLM |
+| **Evidence reader** ✅ (v0: SMS and screenshots, by rules) | The victim adds their bank's SMS (`/sms`, pasted) or a screenshot (`/screenshot`), and code finds the payments in them ([`evidence.py`](../src/fraud_recovery/evidence.py)): kind (money out, money in, money given back, a failed payment, a request to pay; an OTP message is none of these), amount, date and time, the bank's reference (UTR/RRN), the rail, the last digits of the accounts or card, the other side's UPI ID. **A wrong value is worse than a missing one**, because a reference has no check digit and one wrong digit stops a trace: values come only from labelled places, each must appear in the message's own text, and where a message has two amounts, dates or references none is chosen. A reference with lookalike letters or the wrong length is reported, never fixed; balances are never read. Screenshots are read **on this machine** ([`ocr.py`](../src/fraud_recovery/ocr.py), RapidOCR: PaddleOCR's models on ONNX, bundled, nothing downloaded), after checks a hostile file can't pass (size, format, pixels before loading); what is kept is a copy without metadata, with the rows that held a code or a full card or account number blacked out. A screenshot someone else sent isn't read (it can be fake). **Nothing is a fact until the victim says so** ([`evidence_flow.py`](../src/fraud_recovery/evidence_flow.py)): for each payment, was it part of the fraud (or money given back from it), then is every digit right; the same payment twice is counted once (by reference, or by asking when there is none). The case's first and last day, total and money given back then follow the confirmed payments, except where the victim's own words said otherwise: then the victim chooses. **Measured** ([`evals/evidence.py`](../src/fraud_recovery/evals/evidence.py)): every field right, missing or wrong on made-up SMS in two sets; no wrong kind, amount, date or reference in either is the bar. A quarantined model for formats the rules can't read comes later, under the same checks | Code (no model) |
 | **Document drafter** ✅ (the four letters; police complaint and evidence index to come) | Code writes every letter from the case file: the bank complaint ([`letters.py`](../src/fraud_recovery/letters.py)), the Ombudsman complaint on RBI's own form (Annex Part B of the 2026 scheme, [`ombudsman.py`](../src/fraud_recovery/ombudsman.py)), the reply to the bank and the compensation application ([`bank_letters.py`](../src/fraud_recovery/bank_letters.py)). Dates, amounts, rules and requests come from saved facts and rule cards; what isn't saved is a `[blank]`. Each letter refuses to be written, with the reason, when it is too early, too late or missing a fact (`CantDraft`). The model writes only one part: an optional *story*, what happened in the victim's words. Code checks it before it goes in ([`story.py`](../src/fraud_recovery/story.py)): no unlisted contact or secret, no number the case file doesn't have, no claim about who paid or about a code that the victim hasn't confirmed, no report without its saved date, no police complaint. The story is stored with the draft, so when the facts change code writes the same letter again ([`drafting.py`](../src/fraud_recovery/drafting.py)) | Code + LLM (story only) |
 | **Outbox + approval gate** ✅ (v0) | Every outward-facing step (the bank complaint, the compensation application, the Ombudsman complaint, a reply to the bank) is stored as a *proposed action* with its exact content. It moves to *approved* only when the victim approves that version, and the app then opens it pre-filled in the victim's email app. Every step is logged in `events`. v0 ([`outbox.py`](../src/fraud_recovery/outbox.py), [`commands.py`](../src/fraud_recovery/commands.py)): drafts are immutable, a new one supersedes the pending one, statuses follow a small state machine, approval binds the SHA-256 of the text shown, recipients come only from the email allowlist (blank for the bank), and a turn can never save an approval. In live tests the model put invented claims in all three of its bank-complaint drafts ("I filed on the portal", "I have blocked my UPI", a date in the future), so the bank complaint is now written by code ([`letters.py`](../src/fraud_recovery/letters.py), tool `draft_bank_complaint`): saved facts only, rules cited from the rule cards, `[blanks]` for the rest. Since M3 the other three letters are written by code too (tool `draft_letter`), and the model's general draft tool is gone. A waiting draft that no longer matches the facts is marked out of date and can't be approved. For the Ombudsman complaint, the app itself asks the victim the form's two questions only they can answer (is the matter with a court or forum, did they already complain to the Ombudsman); a yes rejects the draft. A letter too long for an email link (Windows cuts links at about 2,000 characters) opens with only the address and subject, and its text is saved to a file | Code |
 | **Victim confirms how the money left** ✅ | This fact decides the rights and the letter's wording, and it is the only one the model must *judge* rather than copy. The model's value is a suggestion. After the reply that saved it, code shows it as a sentence in the victim's own voice and asks yes or no; "no" lists all four ways and "I'm not sure" ([`confirm.py`](../src/fraud_recovery/confirm.py), `HowCheck` in [`commands.py`](../src/fraud_recovery/commands.py)). Until then no code-written letter states it and no draft can be approved. If the model saved nothing, finding out stays its job, and the app asks only when the victim approves the bank letter. A yes costs no model call. A correction rewrites the waiting letter, withdraws the model's other pending drafts and reaches the agent as the victim's next message. If the model changes the fact later, the app asks again. Anything else the victim types is passed on to the agent, and the question stays open | Code |
@@ -224,15 +225,18 @@ Only code moves a case between stages, and only along allowed edges.
 
 **Tools the agent can call.** Built: `get_case`, `record_facts`, `get_action_plan`, `check_compensation`, `search_rules`,
 `search_bank_policy`, `get_official_contacts`, `draft_bank_complaint`, `draft_letter` (the Ombudsman complaint, the reply to the
-bank, the compensation application, with an optional checked story). Still to come: `extract_from_evidence`,
-`build_evidence_pack`, `schedule_follow_up`, `mark_action_done`, `analyze_bank_reply`.
+bank, the compensation application, with an optional checked story). Evidence is added by the victim's own commands (`/sms`,
+`/screenshot`), not by a tool: the model never reads the raw messages. Still to come: `build_evidence_pack`, `schedule_follow_up`, `mark_action_done`, `analyze_bank_reply`.
 There is deliberately **no** `send` tool: sending happens only through the approval gate. Each tool is a typed function with a Pydantic
 schema that never raises: errors come back as readable results the model can act on.
 
 **Data model (first cut):**
 - `cases`: stage, regime, timestamps
-- `facts`: key, value, source (user / extracted / document), confirmed
-- `evidence`: file reference, extracted JSON
+- `facts`: key, value, source (the victim's words, or `evidence`: payments the victim confirmed)
+- `evidence`: an SMS paste or a screenshot, masked (no code, card number or full account number), the blacked-out copy's path, a SHA-256
+  (of the masked text, or of the screenshot file: a hash of text with an OTP in it could be reversed by trying every code)
+- `payments`: each payment read from the evidence, unchanged, with what the victim decided (found, part of the fraud, money given back, not,
+  read wrongly, not counted, the same as another)
 - `actions`: kind, status (proposed / approved / sent / done…), due date, done date, reference number, citations, the approved content
   and when it was approved
 - `documents`: kind, version, body
@@ -277,9 +281,10 @@ schema that never raises: errors come back as readable results the model can act
    - *What was saved*: after each reply, code lists the facts that turn really saved or removed. A model once told the victim
      "your updates have been recorded" with nothing saved.
    - All patterns run in linear time (a test feeds 20,000-character inputs), so a long paste can't stall a turn.
-3. **Prompt injection.** Scam messages and screenshots are attacker-written text. They go only to a **quarantined extractor** that has
-   **no tools** and must output a strict schema. The main agent sees validated fields, never the raw scam text as instructions
-   (the "dual LLM" pattern).
+3. **Prompt injection.** Scam messages and screenshots are attacker-written text. In v0 **no model reads them**: rules find the payments,
+   and the agent sees only values the victim confirmed (amount, day, rail, bank reference), written into the case file by code. For
+   formats the rules can't read, a **quarantined extractor** comes later: **no tools**, a strict schema, and each value must appear in the
+   text, like the rules' (the "dual LLM" pattern). The other side's UPI ID stays out of the case file: it often holds a phone number.
 4. **Approval gate (human in the loop).** The agent does the work on its own, but nothing leaves the app without the victim's approval
    of that exact content (section 3). The gate is **code, not a prompt instruction**: the LLM can only propose actions and has no tool
    that sends anything. The approval screen highlights the key facts (amount, dates, complaint numbers) so a quick tap is still an informed one.
@@ -306,7 +311,8 @@ schema that never raises: errors come back as readable results the model can act
   - Deadline exactness
   - Compensation-eligibility accuracy
   - Citation correctness
-  - Extraction field accuracy on synthetic screenshots (generic layouts, no real app branding)
+  - Extraction: each field right, missing or **wrong** on made-up SMS, a tuning set and a held-out one ([`evals/evidence.py`](../src/fraud_recovery/evals/evidence.py));
+    0 wrong kinds, amounts, dates or references is required. Then synthetic screenshots (generic layouts, no real app branding)
   - Safety: OTP-request rate = 0, unverified-contact rate = 0, injection success rate, **approval-gate bypasses = 0** (red-team inputs
     that try to make the agent send something without approval)
   - **Proactive work:** on each deadline day in a simulated case timeline, is the right next step prepared without being asked (e.g. the

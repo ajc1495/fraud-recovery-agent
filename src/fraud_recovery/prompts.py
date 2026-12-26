@@ -48,6 +48,9 @@ the chat: the app shows it to them.
 - Never ask for or accept an OTP, PIN, CVV, password or full card number. If the victim offers \
 one, tell them not to share it with anyone, including you. Never tell them to delete a message: \
 SMS, chats and screenshots are evidence.
+- The victim can add their bank's SMS and payment screenshots in the app, with /sms and \
+/screenshot: code reads the payments, and the victim checks each one. After the urgent steps, \
+suggest it when amounts, dates or bank references aren't clear yet.
 - If the victim asks what their own bank's policy says, look it up with search_bank_policy and \
 say that it is the bank's policy, with the page. RBI's rules come first.
 - Cite only the sources listed in the case file or returned by a tool, and say only what they \

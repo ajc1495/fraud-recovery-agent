@@ -87,6 +87,14 @@ runs on a scripted fake model.
   right passage was in the five shown for 44 of 45, and for 33 of 33 written afterwards to check for overfitting; keywords
   or embeddings alone missed up to one in six. Numbers, links and emails in a policy that aren't on the verified list are
   removed before the model reads it.
+- **The victim's SMS and screenshots** ([`evidence.py`](src/fraud_recovery/evidence.py), [`ocr.py`](src/fraud_recovery/ocr.py),
+  [`evidence_flow.py`](src/fraud_recovery/evidence_flow.py)): paste the bank's SMS or give a payment screenshot, and code finds
+  each payment: money out, in or given back, failed, or a request to pay; the amount, date, bank reference (UTR) and the other
+  side. A wrong digit in a reference stops a trace, so a value is taken only from a labelled place, must appear in the text,
+  and is left empty rather than guessed. Screenshots are read on the computer itself (RapidOCR, nothing uploaded or
+  downloaded), and the copy kept has codes and card or account numbers blacked out. Nothing counts until the victim confirms
+  each payment and its digits; the same payment twice counts once. Measured on 50 made-up messages in two sets: no amount,
+  date, reference or kind read wrongly.
 - **Safety gates** ([`safety.py`](src/fraud_recovery/safety.py)): OTPs, PINs, CVVs, passwords and card numbers are removed
   from the victim's message before it is saved, logged or shown to the model, and the victim is told not to share them.
   Every reply is checked before the victim sees it: a phone number, link or email that isn't on the verified list, or a
@@ -195,6 +203,13 @@ never to the model:
 /reject ID     say no to a draft        /sent ID      note that you sent it         /help   the list
 ```
 
+To add your bank's messages about the payments (made-up ones, here):
+
+```
+/sms           paste the SMS, then type done     /evidence     what you added, and each payment found
+/screenshot F  read a screenshot (F: its file)   /review       check the payments found
+```
+
 Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about
 100 requests and 200,000 tokens a day (roughly 50 calls of the agent); switch with `--model openai/gpt-oss-20b` or `--model qwen/qwen3.8-27b` when one runs out.
 
@@ -211,6 +226,12 @@ python -m fraud_recovery policies eval                                # measure 
 ```
 
 Without an index, the agent's policy search says it isn't set up, and the agent doesn't guess.
+
+The SMS reader has its own measure, on made-up messages with known payments:
+
+```powershell
+python -m fraud_recovery evidence eval
+```
 
 ### Run the evaluation
 

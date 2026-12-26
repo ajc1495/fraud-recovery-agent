@@ -1,0 +1,279 @@
+# The evidence reader's "check" set (evals/evidence.py): made-up messages, written after the
+# rules, in shapes the rules weren't written from. Each [[sms.payment]] is what a careful person
+# reads in the message; a field left out means the message doesn't plainly say it. Only
+# reported: a missing value here is not tuned away. A WRONG value is a bug, in either set.
+
+[[sms]]
+id = "debited-with-for-upi-txn"
+text = "Your A/c XXXXXXXX4321 is debited with INR 3,499.00 on 14-Nov-2026 for UPI txn to merchant@paytm. UPI Ref: 631812345678. If not done by you, report to bank."
+[[sms.payment]]
+kind = "debit"
+amount = "3499.00"
+on = 2026-11-14
+reference = "631812345678"
+rail = "UPI"
+account = "4321"
+other_upi = "merchant@paytm"
+
+[[sms]]
+id = "imps-accounts-with-dots"
+text = "Rs 12,000.00 transferred from A/c ...7788 to A/c ...2211 via IMPS on 03/12/2026. IMPS Ref No. 633712345678. Not you? Contact your bank."
+[[sms.payment]]
+kind = "debit"
+amount = "12000.00"
+on = 2026-12-03
+reference = "633712345678"
+rail = "IMPS"
+account = "7788"
+other_account = "2211"
+
+[[sms]]
+id = "debit-card-pos"
+text = "Dear Customer, INR 750.00 spent on your Debit Card ending 5566 at SWIGGY on 21-12-26 at 20:15:42. Available balance: INR 4,250.00."
+[[sms.payment]]
+kind = "debit"
+amount = "750.00"
+on = 2026-12-21
+at = "20:15:42"
+rail = "card"
+card = "5566"
+credit_card = false
+
+[[sms]]
+id = "app-money-sent"
+text = "Money sent! ₹ 1,999 paid to Rahul S (rahul.s@oksbi) from your account. UPI Ref No: 634512345678. 18 Dec 2026, 09:05 AM"
+[[sms.payment]]
+kind = "debit"
+amount = "1999"
+on = 2026-12-18
+at = "09:05:00"
+reference = "634512345678"
+rail = "UPI"
+other_upi = "rahul.s@oksbi"
+
+[[sms]]
+id = "rtgs-long-utr"
+text = "INR 25,000.00 debited from your A/c XX9012 on 05-Dec-26 towards RTGS. UTR No: UTIBR52026120500012345. Beneficiary: SHREE TRADERS."
+[[sms.payment]]
+kind = "debit"
+amount = "25000.00"
+on = 2026-12-05
+reference = "UTIBR52026120500012345"
+rail = "RTGS"
+account = "9012"
+
+[[sms]]
+id = "credited-by-vpa"
+text = "Your a/c no. XXXXXX3344 has been credited with Rs. 15,000.00 on 10-12-2026 by a/c linked to VPA unknown99@axl (UPI Ref no 634412345678)."
+[[sms.payment]]
+kind = "credit"
+amount = "15000.00"
+on = 2026-12-10
+reference = "634412345678"
+rail = "UPI"
+account = "3344"
+other_upi = "unknown99@axl"
+
+[[sms]]
+id = "card-refund-processed"
+text = "Refund of INR 1,250.00 for your order has been processed to your card ending 7788 on 15/12/26. It may take 5-7 working days to reflect."
+[[sms.payment]]
+kind = "reversal"
+amount = "1250.00"
+on = 2026-12-15
+rail = "card"
+card = "7788"
+
+[[sms]]
+id = "credit-card-declined"
+text = "Txn of Rs 4,000.00 on your SBI Credit Card ending 2468 at FLIPKART on 19Dec26 has been declined due to insufficient limit."
+[[sms.payment]]
+kind = "failed"
+amount = "4000.00"
+on = 2026-12-19
+rail = "card"
+card = "2468"
+credit_card = true
+
+[[sms]]
+id = "atm-withdrawal"
+text = "ATM withdrawal of Rs 10,000.00 from A/c XX1357 on 22-12-26 at 13:45. Card ending 8642. If not you, block your card."
+[[sms.payment]]
+kind = "debit"
+amount = "10000.00"
+on = 2026-12-22
+at = "13:45:00"
+rail = "card"
+account = "1357"
+card = "8642"
+
+[[sms]]
+id = "received-a-payment-request"
+text = "ALERT: You have received a payment request of Rs 2,500 from paywin@ybl. Do not approve if you don't know the sender. UPI PIN is never needed to receive money."
+[[sms.payment]]
+kind = "request"
+amount = "2500"
+rail = "UPI"
+other_upi = "paywin@ybl"
+
+[[sms]]
+id = "neft-processed-to-beneficiary"
+text = "Dear Customer, your NEFT of INR 60,000.00 to beneficiary RAJ ENTERPRISES A/c XXXX5544 has been processed. UTR: SBIN226350123456. Date: 01/12/2026"
+[[sms.payment]]
+kind = "debit"
+amount = "60000.00"
+on = 2026-12-01
+reference = "SBIN226350123456"
+rail = "NEFT"
+other_account = "5544"
+
+[[sms]]
+id = "autopay-mandate"
+text = "Rs.300.00 debited from A/c XX2468 on 23-12-26 for UPI-Mandate (AutoPay) to netflix@icici. UPI Ref 635712345678."
+[[sms.payment]]
+kind = "debit"
+amount = "300.00"
+on = 2026-12-23
+reference = "635712345678"
+rail = "UPI"
+account = "2468"
+other_upi = "netflix@icici"
+
+[[sms]]
+id = "otp-code-last"
+text = "Your OTP for transaction of Rs. 49,999.00 at MERCHANT is 739104. Valid for 5 mins. Do not share it with anyone."
+[[sms.payment]]
+otp_message = true
+
+[[sms]]
+id = "reversal-of-a-failed-txn"
+text = "INR 5,000.00 was reversed to your A/c XX1122 on 24-12-26 for failed UPI txn Ref 635812345678."
+[[sms.payment]]
+kind = "reversal"
+amount = "5000.00"
+on = 2026-12-24
+reference = "635812345678"
+rail = "UPI"
+account = "1122"
+
+[[sms]]
+id = "debited-and-credited-to"
+text = "Acct XX9876 debited with INR 1,00,000.00 on 26-Dec-26 & credited to A/c XX5432 (IMPS Ref 636012345678). Bal: INR 2,345.00"
+[[sms.payment]]
+kind = "debit"
+amount = "100000.00"
+on = 2026-12-26
+reference = "636012345678"
+rail = "IMPS"
+account = "9876"
+other_account = "5432"
+
+[[sms]]
+id = "payment-successful-with-app-id"
+text = "Payment of Rs 899.00 successful to jiomart@hdfcbank on 25-12-2026. Txn ID: AXL2512261234567890. UPI Ref No 636112345678."
+[[sms.payment]]
+kind = "debit"
+amount = "899.00"
+on = 2026-12-25
+reference = "636112345678"
+rail = "UPI"
+app_id = "AXL2512261234567890"
+other_upi = "jiomart@hdfcbank"
+
+[[sms]]
+id = "net-banking-transaction-id"
+text = "₹15,000 debited from your account on 20 Dec 2026 through net banking. Transaction ID 636212345678. Call your bank if not you."
+[[sms.payment]]
+kind = "debit"
+amount = "15000"
+on = 2026-12-20
+
+[[sms]]
+id = "two-payments-one-paste"
+text = """Rs 2,000.00 debited from A/c XX4455 on 26-12-26 to VPA quick@ybl UPI Ref 636312345678
+
+Rs 3,000.00 debited from A/c XX4455 on 26-12-26 to VPA quick@ybl UPI Ref 636312345679"""
+[[sms.payment]]
+kind = "debit"
+amount = "2000.00"
+on = 2026-12-26
+reference = "636312345678"
+rail = "UPI"
+account = "4455"
+other_upi = "quick@ybl"
+[[sms.payment]]
+kind = "debit"
+amount = "3000.00"
+on = 2026-12-26
+reference = "636312345679"
+rail = "UPI"
+account = "4455"
+other_upi = "quick@ybl"
+
+[[sms]]
+id = "refund-credited-to-your-account"
+text = "Dear Customer, Rs.1,234.56 has been credited to your account XX6677 on 12/12/2026 as refund from AMAZON. Ref No 636412345678"
+[[sms.payment]]
+kind = "reversal"
+amount = "1234.56"
+on = 2026-12-12
+reference = "636412345678"
+account = "6677"
+
+[[sms]]
+id = "foreign-currency-card"
+text = "Spent USD 49.99 on Credit Card XX3579 at ONLINESTORE on 2026-12-24. INR equivalent will be shown in your statement."
+[[sms.payment]]
+kind = "debit"
+on = 2026-12-24
+rail = "card"
+card = "3579"
+credit_card = true
+
+[[sms]]
+id = "wallet-order-id"
+text = "Your Paytm wallet has been debited with Rs 500 for payment to SHOP NAME on 26-12-26. Order ID: 98765432101234."
+[[sms.payment]]
+kind = "debit"
+amount = "500"
+on = 2026-12-26
+
+[[sms]]
+id = "receipt-screen"
+text = """Payment Successful
+₹2,450
+To: Kiran Traders
+kirantraders@okicici
+UPI Ref ID: 636512345678
+From: Savings A/c XX1029
+27 Dec 2026, 6:30 pm"""
+[[sms.payment]]
+kind = "debit"
+amount = "2450"
+on = 2026-12-27
+at = "18:30:00"
+reference = "636512345678"
+rail = "UPI"
+account = "1029"
+other_upi = "kirantraders@okicici"
+
+[[sms]]
+id = "is-requesting"
+text = "jaan@upi is requesting Rs 1,500.00 from you via UPI. Pay only if you know them."
+[[sms.payment]]
+kind = "request"
+amount = "1500.00"
+rail = "UPI"
+other_upi = "jaan@upi"
+
+[[sms]]
+id = "received-in-ac-from-vpa"
+text = "Received Rs.2,000.00 in your Kotak Bank AC X5566 from someone@okhdfcbank on 26-12-26.UPI Ref:636612345678."
+[[sms.payment]]
+kind = "credit"
+amount = "2000.00"
+on = 2026-12-26
+reference = "636612345678"
+rail = "UPI"
+account = "5566"
+other_upi = "someone@okhdfcbank"
