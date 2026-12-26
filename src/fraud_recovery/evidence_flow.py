@@ -39,6 +39,7 @@ from fraud_recovery.evidence import (
     sms_messages,
     totals,
 )
+from fraud_recovery.ledger import letters_problems, too_many
 from fraud_recovery.ocr import OCR, ImageRefused, blacked_out, load_image, rapid_ocr, read_screen
 from fraud_recovery.planner import format_inr
 from fraud_recovery.regime import IST
@@ -291,6 +292,19 @@ class EvidenceCommands:
             )
         if not (counted or saved):
             return None
+        if problems := letters_problems(self.case):
+            self.say(
+                "Your letters won't list these payments yet, because "
+                + "; and ".join(problems)
+                + ". Tell the agent what is right, or type /review and the payment's id (like "
+                "/review p1) to check a payment again. Until then the letters leave the "
+                "transactions for you to fill in."
+            )
+        elif count := too_many(self.case):
+            self.say(
+                f"You have confirmed {count} payments, more than a letter can list, so your "
+                "letters leave the transactions for you to fill in."
+            )
         return (
             "I added my bank's messages in the app and checked the payments in them. My case is "
             "updated with the ones that were part of the fraud. What should I do now?"

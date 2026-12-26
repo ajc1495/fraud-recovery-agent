@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from fraud_recovery.case import Case
 from fraud_recovery.deadlines import MoneyLeft
 from fraud_recovery.drafting import save_letter, stale
-from fraud_recovery.letters import CantDraft, bank_complaint, save_bank_complaint
+from fraud_recovery.letters import CantDraft, bank_complaint_of, save_bank_complaint
 from fraud_recovery.outbox import DraftKind, OutboxStatus, Proposal
 
 FACT = "how_money_left"
@@ -71,11 +71,16 @@ def needs_answer(case: Case, for_letter: bool = False) -> bool:
     return for_letter and FACT not in case.answers
 
 
+def says_the_same(case: Case, draft: Proposal) -> bool:
+    """Whether a bank complaint draft has exactly the text code writes for the case now: its
+    facts and its confirmed payments (letters.bank_complaint_of)."""
+    return (draft.subject, draft.body) == bank_complaint_of(case)
+
+
 def letter_is_current(case: Case) -> bool:
     """Whether a waiting bank complaint has every fact it may state (true if none is waiting)."""
-    text = bank_complaint(case.letter_facts)
     return all(
-        (draft.subject, draft.body) == text
+        says_the_same(case, draft)
         for draft in case.outbox
         if draft.kind is DraftKind.BANK_COMPLAINT and draft.status is OutboxStatus.PROPOSED
     )

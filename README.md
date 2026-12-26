@@ -57,7 +57,9 @@ runs on a scripted fake model.
 - **Bank complaint letter** ([`letters.py`](src/fraud_recovery/letters.py)): written by code, not the model, from the
   facts the victim gave, citing the RBI rules that apply to the fraud's date, with blanks for anything the app doesn't
   know (name, account number, UTR). It can be drafted in the first message, even before the date is known. In live
-  tests, model-written letters claimed things the victim never said.
+  tests, model-written letters claimed things the victim never said. Once the victim has confirmed payments from their
+  own bank's messages, every letter lists them with time, receiver and UTR ([`ledger.py`](src/fraud_recovery/ledger.py)),
+  but only if they agree with the case's facts; otherwise the blanks stay and the app says what disagrees.
 - **The later letters** ([`ombudsman.py`](src/fraud_recovery/ombudsman.py), [`bank_letters.py`](src/fraud_recovery/bank_letters.py)):
   the RBI Ombudsman complaint (on the form in the 2026 scheme), a reply to the bank when it rejects the claim or refunds
   only part, and the application for RBI's one-time compensation. Code writes them too, and each refuses to be written

@@ -23,6 +23,7 @@ from fraud_recovery.deadlines import (
     liability_rules_cover,
     rules_cover,
 )
+from fraud_recovery.ledger import for_letters
 from fraud_recovery.letters import (
     SIGNATURE,
     CantDraft,
@@ -48,6 +49,7 @@ def reply_to_bank(case: Case, story: str | None) -> tuple[str, str]:
     """The victim's answer to a rejection or a partial refund."""
     facts = _after_disputed_reply(case, "a reply to the bank")
     known = case.letter_facts
+    found = for_letters(case)
     assert facts.reported_to_bank_on is not None and facts.bank_replied_on is not None
     complaint = f"my complaint of {format_day(facts.reported_to_bank_on)}"
     if number := known.get("bank_complaint_number"):
@@ -65,7 +67,7 @@ def reply_to_bank(case: Case, story: str | None) -> tuple[str, str]:
         "To: [your bank's name]",
         "Dear Sir or Madam,",
         intro,
-        "\n".join(transaction_lines(known)),
+        "\n".join(transaction_lines(known, found=found)),
         f"My reasons: {reasons}",
         "Please:\n" + numbered(_reply_requests(facts)),
         "If my complaint is not resolved, I may complain to the RBI Ombudsman.",
@@ -182,7 +184,7 @@ def compensation_application(case: Case, story: str | None) -> tuple[str, str]:
         "Dear Sir or Madam,",
         f"I am writing under the {title} to apply for the one-time compensation for "
         f"{the_fraud(known)} (para {card.paragraph}).",
-        "\n".join(transaction_lines(known)),
+        "\n".join(transaction_lines(known, found=for_letters(case))),
         f"{reported_text(known)} {' '.join(facts_part)}",
         *([f"What happened: {story}"] if story else []),
         "Please:\n"

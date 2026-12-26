@@ -163,6 +163,26 @@ def test_a_different_amount_in_the_case_is_kept_unless_the_victim_chooses(store,
     )
 
 
+def test_a_kept_amount_below_the_payments_keeps_them_out_of_the_letters(store, tmp_path):
+    known = {"transaction_date": date(2026, 12, 26), "gross_loss_inr": Decimal("5000")}
+    commands, victim, case = app(store, tmp_path, *pasted(DEBIT_1), "yes", "yes", "2", known=known)
+    assert commands.sms("") is not None
+    assert case.known["gross_loss_inr"] == Decimal("5000")
+    assert (
+        "Your letters won't list these payments yet, because the payments you confirmed as the "
+        "fraud add up to ₹9,500, more than the ₹5,000 your case says was lost. Tell the agent "
+        "what is right, or type /review and the payment's id (like /review p1)"
+    ) in victim.text
+    assert "These payments are NOT in the letters" in render_case_file(case)
+
+
+def test_payments_that_fit_say_nothing_about_the_letters(store, tmp_path):
+    commands, victim, case = app(store, tmp_path, *pasted(DEBIT_1), "yes", "yes")
+    commands.sms("")
+    assert "letters" not in victim.text
+    assert "The letters list these payments" in render_case_file(case)
+
+
 def test_the_victim_can_take_the_amount_from_the_payments(store, tmp_path):
     known = {"transaction_date": date(2026, 12, 26), "gross_loss_inr": Decimal("50000")}
     commands, _, case = app(store, tmp_path, *pasted(DEBIT_1), "yes", "yes", "1", known=known)

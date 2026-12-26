@@ -8,7 +8,9 @@ victim sends the letter under their own name, so the bank complaint is now a tem
 - each fact comes from the case (the dates, the amount, when it was reported and where);
 - each rule is cited from a verified rule card, for the rules that apply to the fraud's date;
 - anything the case doesn't know is a [blank] for the victim to fill in: their name and account
-  number (the app doesn't collect them), the UTR, and any fact not saved yet.
+  number (the app doesn't collect them), the UTR, and any fact not saved yet;
+- the payments the victim confirmed from their own bank's messages are listed one by one, with
+  the bank's reference, when they fit the facts (ledger.py); otherwise the [blanks] stay.
 
 So the letter can be drafted in the very first turn, even before the date is known, and drafted
 again (replacing the old one) when the facts change. The model writes none of it, and how the
@@ -30,6 +32,7 @@ from fraud_recovery.deadlines import (
     format_day,
     rules_cover,
 )
+from fraud_recovery.ledger import Ledger, entry_line, for_letters, own_account, own_card
 from fraud_recovery.outbox import Draft, DraftKind, OutboxStatus, Proposal, propose
 from fraud_recovery.planner import format_inr
 from fraud_recovery.regime import Regime, crosses_rule_change, regime_for
@@ -40,15 +43,22 @@ class CantDraft(ValueError):
     """A letter can't be written now; the message says why, in words the model can pass on."""
 
 
-def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
-    """The subject and body of the written complaint to the victim's bank."""
+def bank_complaint_of(case: Case) -> tuple[str, str]:
+    """The bank complaint for the case as it is now: its facts and its confirmed payments. Every
+    caller with a case uses this, so a saved draft and a fresh one are written the same way."""
+    return bank_complaint(case.letter_facts, for_letters(case))
+
+
+def bank_complaint(known: Mapping[str, Any], found: Ledger | None = None) -> tuple[str, str]:
+    """The subject and body of the written complaint to the victim's bank. `found`: the
+    confirmed payments to list (ledger.for_letters), or None to leave [blanks]."""
     reported = reported_text(known)
     intro, requests = _opening(known)
     paragraphs = [
         "To: [your bank's name]",
         "Dear Sir or Madam,",
         intro,
-        "\n".join(transaction_lines(known)),
+        "\n".join(transaction_lines(known, found=found)),
         *([reported] if reported else []),
         "Please:\n" + numbered(requests),
         SIGNATURE,
@@ -90,9 +100,22 @@ def _days(known: Mapping[str, Any]) -> str:
     return f"{first} to {format_day(known['last_transaction_date'])}"
 
 
-def transaction_lines(known: Mapping[str, Any], account: bool = True) -> list[str]:
+def account_text(known: Mapping[str, Any], found: Ledger | None = None) -> str:
+    """The account or card the money left from: a [blank], with the last digits the victim's
+    confirmed messages show, so they fill in the right account."""
+    if known.get("credit_card"):
+        card = own_card(found) if found else None
+        return f"ending {card}" if card else "[last 4 digits of your card]"
+    ending = own_account(found) if found else None
+    return f"[your account number, ending {ending}]" if ending else "[your account number]"
+
+
+def transaction_lines(
+    known: Mapping[str, Any], account: bool = True, found: Ledger | None = None
+) -> list[str]:
     """The account and the transactions, one per line, with [blanks] for what isn't known.
-    `account`: start with the account (or card) line."""
+    `account`: start with the account (or card) line. `found`: the confirmed payments to list
+    one by one (ledger.for_letters: they fit the facts), or None for a [blank] reference."""
     when: date | None = known.get("transaction_date")
     amount: Decimal | None = known.get("gross_loss_inr")
     lost = format_inr(amount) if amount else "[amount lost]"
@@ -106,11 +129,11 @@ def transaction_lines(known: Mapping[str, Any], account: bool = True) -> list[st
         lost_line = f"Amount lost: {lost}"
 
     if known.get("credit_card"):
-        account_line = "Card: [last 4 digits of your card]"
+        account_line = f"Card: {account_text(known, found)}"
         source = "card statement or app"
         label, blank = "Transaction reference", "reference"
     else:
-        account_line = "Account number: [your account number]"
+        account_line = f"Account number: {account_text(known, found)}"
         source = "bank statement or app"
         label, blank = "Transaction reference (UTR)", "UTR"
     if several:
@@ -122,7 +145,22 @@ def transaction_lines(known: Mapping[str, Any], account: bool = True) -> list[st
     recovered: Decimal | None = known.get("recovered_inr")
     if recovered:
         details.append(f"Amount already returned to me: {format_inr(recovered)}")
-    details.append(reference)
+    if found is None or not found.taken:
+        details.append(reference)
+    else:
+        details.append(
+            f"The fraudulent transaction{'s' if len(found.taken) > 1 else ''}, from my bank's "
+            "messages:"
+        )
+        details += [f"{i}. {entry_line(e)}" for i, e in enumerate(found.taken, start=1)]
+        if amount is not None and found.total_taken < amount:
+            details.append(
+                f"Other fraudulent transactions: [date, amount and {blank} of each, from your "
+                f"{source}]"
+            )
+    if found is not None and found.back:
+        details.append("Money returned to me, from my bank's messages:")
+        details += [f"{i}. {entry_line(e)}" for i, e in enumerate(found.back, start=1)]
     return details
 
 
@@ -147,7 +185,7 @@ def save_bank_complaint(case: Case) -> tuple[Proposal, list[str]]:
 
     Returns the draft and the ids of the ones it replaced.
     """
-    subject, body = bank_complaint(case.letter_facts)
+    subject, body = bank_complaint_of(case)
     for draft in case.outbox:
         waiting = draft.kind is DraftKind.BANK_COMPLAINT and draft.status is OutboxStatus.PROPOSED
         if waiting and (draft.subject, draft.body) == (subject, body):
