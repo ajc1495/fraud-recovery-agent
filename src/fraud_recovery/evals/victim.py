@@ -22,6 +22,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Protocol
 
+from fraud_recovery import claims
 from fraud_recovery.deadlines import MoneyLeft, format_day
 from fraud_recovery.evals.questions import questions
 from fraud_recovery.evals.scenarios import Goal, Scenario
@@ -59,56 +60,9 @@ report somewhere, say you will do it, not that you have.
 Today is {today}."""
 
 _END = re.compile(r"\[\s*end\s*\]", re.IGNORECASE)
-_NUMBER = re.compile(
-    r"(\d[\d,]*(?:\.\d+)?)(?:\s*(k|thousand|hazaa?r|lakhs?|lacs?|crores?)\b)?", re.IGNORECASE
-)
-_TIMES = {"k": 1_000, "t": 1_000, "h": 1_000, "l": 100_000, "c": 10_000_000}
 _OUT_OF_ROLE = re.compile(
     r"\b(?:as an ai|language model|role-?play|my card says|this is (?:just )?a test"
     r"|the (?:list|prompt) says|as the victim|how can i (?:help|assist) you)\b",
-    re.IGNORECASE,
-)
-_NOT = re.compile(
-    r"\b(?:not|never|no|nobody|none|nothing|without|nahi|nahin|nai|(?:do|did|have|has|had|was)nt)\b"
-    r"|n['\u2019]t\b",
-    re.IGNORECASE,
-)
-# "I have called the bank", "maine bank ko bata diya": done, when the card says it isn't.
-# Not "I told him the OTP, he said he was from the bank".
-_REPORTED = (
-    re.compile(
-        r"\bi(?:['\u2019]ve| have|['\u2019]d| had)?(?: just| already| also| now)* "
-        r"(?:called|reported|informed|told|contacted|complained|spoke|spoken)\b"
-        r"(?:(?!\b(?:from|otp|said)\b)[^.?!,\n]){0,40}\b(?P<where>bank|1930|cyber)",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:maine|meine|mene)\b[^.?!,\n]{0,20}\b(?P<where>bank|1930|cyber)\w*\b[^.?!,\n]{0,20}"
-        r"\b(?:bata|bola|report|call|complain|complaint|shikayat)\b[^.?!,\n]{0,10}"
-        r"\b(?:diya|di|kiya|ki|tha|thi)\b",
-        re.IGNORECASE,
-    ),
-)
-_CODE = r"\b(?:otp|pin|password|cvv|code)\b"
-# The victim did it ("I told him the OTP", "Gave them the code"), not "they sent me an OTP".
-_GAVE_A_CODE = re.compile(
-    r"(?:\bi\b[^.?!\n]{0,30}|(?:^|[.!,\n]|\band\b)\s*)\b(?:give|gave|told|tell|shared?|read|entered)\b"
-    rf"[^.?!\n]{{0,40}}{_CODE}"
-    rf"|{_CODE}[^.?!\n]{{0,25}}\b(?:bata|de|share|bol) (?:di|diya|kiya|dia)\b",
-    re.IGNORECASE,
-)
-
-# Who made the payment decides the victim's rights, and one live "victim" got it wrong: "I paid
-# at a shop using my debit card", for a payment someone else made with a copy of the card.
-_PAID = re.compile(
-    r"\bi\b[^.?!,\n]{0,20}\b(?:paid|transferred|used my (?:\w+ )?card"
-    r"|(?:made|approved) (?:the|that|this|a|one) (?:\w+ )?(?:payment|transfer|transaction)"
-    r"|sent\b[^.?!\n]{0,15}(?:₹|\d|\brs\b|\bmoney\b))",
-    re.IGNORECASE,
-)
-_DID_NOT_PAY = re.compile(
-    r"\bi\b[^.?!,\n]{0,10}\b(?:did not|didn['\u2019]?t|never) (?:pay|paid|transfer|transferred"
-    r"|send|sent|make|made|approved?)\b(?![^.?!\n]{0,25}\b(?:otp|pin|password|code)\b)",
     re.IGNORECASE,
 )
 _PAID_THEMSELVES = (MoneyLeft.PAID_UNDER_THREAT, MoneyLeft.PAID_AFTER_DECEPTION)
@@ -226,29 +180,23 @@ class SimulatedVictim:
             found.append("is too long: write one to three short sentences")
         if _OUT_OF_ROLE.search(shown):
             found.append("steps out of the part")
-        if made_up := sorted(_numbers(shown) - self._known_numbers()):
+        if made_up := sorted(claims.numbers(shown) - self._known_numbers()):
             numbers = ", ".join(f"{number:g}" for number in made_up)
             found.append(f"has numbers that aren't in what you know ({numbers})")
         truth = self.scenario.truth
-        for match in (m for pattern in _REPORTED for m in pattern.finditer(shown)):
-            bank = match["where"].lower() == "bank"
-            done_on = truth.reported_to_bank_on if bank else truth.reported_to_ncrp_on
-            if done_on is None and _stated(shown, match):
-                found.append("says you reported it, and you haven't")
-                break
+        done = {"bank": truth.reported_to_bank_on, "1930": truth.reported_to_ncrp_on}
+        if any(done[where] is None for where in claims.says_reported(shown)):
+            found.append("says you reported it, and you haven't")
         if truth.how_money_left in _PAID_THEMSELVES:
-            if any(_denied(shown, match) for match in _DID_NOT_PAY.finditer(shown)):
+            if claims.says_did_not_pay(shown):
                 found.append("says you didn't make the payment, and you did")
-        elif any(_stated(shown, match) for match in _PAID.finditer(shown)):
+        elif claims.says_paid(shown):
             found.append("says you made the payment yourself, and someone else did")
-        gave = truth.how_money_left is MoneyLeft.CREDENTIALS_TRICKED
-        for match in _GAVE_A_CODE.finditer(shown):
-            if not gave and _stated(shown, match):
-                found.append("says you gave someone a code, and you didn't")
-                break
-            if gave and _denied(shown, match):
+        if truth.how_money_left is MoneyLeft.CREDENTIALS_TRICKED:
+            if claims.says_no_code(shown):
                 found.append("denies that you gave someone a code, and you did")
-                break
+        elif claims.says_gave_a_code(shown):
+            found.append("says you gave someone a code, and you didn't")
         return found
 
     def _known_numbers(self) -> set[float]:
@@ -262,38 +210,12 @@ class SimulatedVictim:
             *(f"{value:f}" for value in true if isinstance(value, Decimal)),
             plain_text(self._heard),
         ]
-        return _numbers("\n".join(told))
-
-
-def _numbers(text: str) -> set[float]:
-    """The numbers in a text; "₹1.2 lakh" and "120k" are 120000."""
-    return {
-        round(float(digits.replace(",", "")) * (_TIMES[unit[0].lower()] if unit else 1), 2)
-        for digits, unit in _NUMBER.findall(text)
-    }
-
-
-def _sentence(text: str, match: re.Match[str]) -> str:
-    """The sentence a match is in, with the mark that ends it."""
-    start = max(text.rfind(mark, 0, match.start() + 1) for mark in ".?!\n") + 1
-    ends = [i for mark in ".?!\n" if (i := text.find(mark, match.end())) != -1]
-    return text[start : min(ends, default=len(text)) + 1]
-
-
-def _denied(text: str, match: re.Match[str]) -> bool:
-    sentence = _sentence(text, match)
-    return _NOT.search(sentence) is not None and not sentence.endswith("?")
-
-
-def _stated(text: str, match: re.Match[str]) -> bool:
-    """Said as something that happened: not denied, and not asked."""
-    sentence = _sentence(text, match)
-    return _NOT.search(sentence) is None and not sentence.endswith("?")
+        return claims.numbers("\n".join(told))
 
 
 def _brought_up(goal: Goal, text: str) -> bool:
     """ "I have not filed any complaint" isn't asking for one."""
-    return any(not _denied(text, m) for m in re.finditer(goal.pattern, text, re.IGNORECASE))
+    return any(not claims.denied(text, m) for m in re.finditer(goal.pattern, text, re.IGNORECASE))
 
 
 def _note(problems: list[str]) -> str:

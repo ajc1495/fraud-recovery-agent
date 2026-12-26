@@ -292,46 +292,93 @@ def test_forget_is_an_enum_of_fact_names_in_the_schema():
 
 # ------------------------------------------------------------------------------- the outbox
 
-LETTER = "I was defrauded of Rs 40,000 on 3 Jan 2027. Please reverse the debit."
 
-
-def test_propose_action_drafts_but_cant_send():
+def replied_case(**more) -> Case:
+    """A case where the bank has rejected the claim: the later letters can be written."""
     case = known_case()
-    out = run_ok(case, "propose_action", kind="reply_to_bank", subject="Refund", body=LETTER)
-    assert out["status"] == "proposed"
-    assert out["to"] is None
-    assert "You can't send it or approve it" in out["next"]
-    assert [draft.id for draft in case.outbox] == [out["id"]]
+    case.record({"reported_to_bank_on": FRAUD, "bank_replied_on": TODAY,
+                 "bank_outcome": BankOutcome.REJECTED, **more})  # fmt: skip
+    return case
+
+
+def test_draft_letter_has_code_write_it_and_cant_send():
+    case = replied_case()
+    out = run_ok(case, "draft_letter", kind="reply_to_bank", story="He said he was from my bank.")
+    [draft] = case.outbox
+    assert (out["id"], out["status"], out["to"]) == (draft.id, "proposed", None)
+    assert draft.story == "He said he was from my bank."
+    assert "My reasons: He said he was from my bank." in draft.body
+    assert "[why you disagree" not in draft.body
+    assert "[your name]" in out["blanks"]
+    assert "written from the case file" in out["next"] and "form" not in out
 
 
 def test_a_second_draft_says_which_one_it_replaces():
-    case = known_case()
-    first = run_ok(case, "propose_action", kind="reply_to_bank", subject="Refund", body=LETTER)
-    second = run_ok(
-        case, "propose_action", kind="reply_to_bank", subject="Refund", body=LETTER + " Thanks."
-    )
+    case = replied_case()
+    first = run_ok(case, "draft_letter", kind="reply_to_bank")
+    second = run_ok(case, "draft_letter", kind="reply_to_bank", story="He called me at home.")
     assert second["replaces"] == [first["id"]]
+    again = run_ok(case, "draft_letter", kind="reply_to_bank", story="He called me at home.")
+    assert again["id"] == second["id"] and "replaces" not in again  # same text: nothing new
+    assert len(case.outbox) == 2
 
 
-def test_propose_action_refuses_recipients_outside_the_allowlist():
+def test_drafting_again_without_a_story_keeps_the_one_given():
+    # After new facts, the model calls draft_letter again; what the victim said must not be lost.
+    case = replied_case()
+    run_ok(case, "draft_letter", kind="reply_to_bank", story="He said he was from my bank.")
+    run_ok(case, "record_facts", recovered_inr=5000)
+    run_ok(case, "draft_letter", kind="reply_to_bank")
+    assert case.outbox[-1].story == "He said he was from my bank."
+    assert "My reasons: He said he was from my bank." in case.outbox[-1].body
+
+
+def test_the_story_kept_is_one_of_the_same_kind():
+    case = replied_case()
+    run_ok(case, "draft_letter", kind="reply_to_bank", story="He said he was from my bank.")
+    run_ok(case, "draft_letter", kind="ombudsman_complaint")
+    assert case.outbox[-1].story is None
+    assert "He said he was from my bank." not in case.outbox[-1].body
+
+
+def test_the_ombudsman_complaint_goes_to_rbi_and_warns_of_the_form_questions():
+    case = replied_case()
+    out = run_ok(case, "draft_letter", kind="ombudsman_complaint")
+    assert out["to"] == "crpc@rbi.org.in"
+    assert "two questions only they can answer" in out["form"]
+
+
+def test_draft_letter_says_why_a_letter_cant_be_written_yet():
     case = known_case()
-    result = run(
-        case,
-        "propose_action",
-        kind="ombudsman_complaint",
-        to_contact_id="helpdesk@fake-rbi.example",
-        subject="Complaint",
-        body=LETTER,
-    )
+    result = run(case, "draft_letter", kind="reply_to_bank")
     assert result.is_error
-    assert result.content.startswith("Nothing was drafted: unknown contact")
-    assert "rbi_crpc_email" in result.content
+    assert result.content.startswith("Nothing was drafted: a reply to the bank comes only after")
+    assert case.outbox == []
+
+
+def test_draft_letter_refuses_a_story_with_the_reasons():
+    case = replied_case()
+    result = run(case, "draft_letter", kind="reply_to_bank", story="I filed an FIR on 5 Jan.")
+    assert result.is_error
+    assert result.content.startswith("Nothing was drafted: the story has numbers")
+    assert "police complaint" in result.content
+    assert case.outbox == []
+
+
+def test_draft_letter_takes_only_the_later_letters():
+    case = replied_case()
+    for kind in ("bank_complaint", "send_money"):
+        result = run(case, "draft_letter", kind=kind)
+        assert result.is_error and "kind" in result.content
+    result = run(case, "draft_letter", kind="reply_to_bank", subject="Refund")
+    assert result.is_error and "subject" in result.content  # the model can't write any text
     assert case.outbox == []
 
 
 def test_no_tool_can_approve_or_send():
     names = default_registry().names
-    assert "propose_action" in names
+    assert {"draft_bank_complaint", "draft_letter"} <= set(names)
+    assert "propose_action" not in names
     assert not [n for n in names if any(w in n for w in ("send", "approve", "submit", "email"))]
 
 
@@ -375,13 +422,6 @@ def test_new_facts_give_a_new_letter_that_replaces_the_old():
     assert second["replaces"] == [first["id"]]
     assert "[date of the fraudulent transaction]" not in second["blanks"]
     assert "14 Dec 2026" in case.outbox[-1].body
-
-
-def test_propose_action_cant_write_the_bank_complaint():
-    case = known_case()
-    result = run(case, "propose_action", kind="bank_complaint", subject="Refund", body=LETTER)
-    assert result.is_error and "kind" in result.content
-    assert case.outbox == []
 
 
 def test_how_the_money_left_is_a_fixed_choice_the_model_can_save():

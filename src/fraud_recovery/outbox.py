@@ -1,11 +1,11 @@
 """The outbox: the agent can only propose an outward action; the victim approves the exact text.
 
 Every outward step (a written complaint to the bank, the compensation application, the
-Ombudsman complaint) is a *proposal* with its exact content. The model can create proposals
-(the `propose_action` tool) but has no tool to approve or send anything. Approval happens in
-code, outside the model, when the victim approves that exact version. Only then does the app
-build a pre-filled email (a `mailto:` link) for the victim to send from their own email app.
-The app itself never sends.
+Ombudsman complaint) is a *proposal* with its exact content. Code writes each one from the case
+file when the model asks for it (drafting.py); the model has no tool to approve or send anything.
+Approval happens in code, outside the model, when the victim approves that exact version. Only
+then does the app build a pre-filled email (a `mailto:` link) for the victim to send from their
+own email app. The app itself never sends.
 
 Proposals never change. A different draft is a new proposal that supersedes the old one, so an
 approval always refers to exactly one text, pinned by a hash of its content. Statuses move only
@@ -17,7 +17,6 @@ import json
 import re
 import secrets
 from enum import StrEnum
-from typing import Literal
 from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -70,6 +69,9 @@ class Proposal(BaseModel):
     subject: str
     body: str
     status: OutboxStatus = OutboxStatus.PROPOSED
+    # The victim's words in the letter, as the model wrote them and code checked them (story.py),
+    # so code can write the letter again when the facts change. Part of `body`, so not hashed.
+    story: str | None = None
 
     @property
     def content_hash(self) -> str:
@@ -92,39 +94,8 @@ class Draft(BaseModel):
     kind: DraftKind
     to_contact_id: str | None = None
     subject: str = Field(min_length=3, max_length=200)
-    body: str = Field(min_length=20, max_length=5000)
-
-
-# The propose_action tool's input. Its docstring and descriptions are written for the model.
-# The bank complaint isn't one of its kinds: code writes that letter (see letters.py).
-class ProposeArgs(Draft):
-    """A message the victim must send. They read it, approve it, and send it themselves."""
-
-    kind: Literal[
-        DraftKind.COMPENSATION_APPLICATION,
-        DraftKind.OMBUDSMAN_COMPLAINT,
-        DraftKind.REPLY_TO_BANK,
-    ] = Field(description="What the message is")
-    to_contact_id: str | None = Field(
-        default=None,
-        description=(
-            "The id of an official email contact from the case file or get_official_contacts. "
-            "Leave it null for the bank: the victim uses the address on their bank's official "
-            "website."
-        ),
-    )
-    subject: str = Field(min_length=3, max_length=200)
-    body: str = Field(
-        min_length=20,
-        max_length=5000,
-        description=(
-            "The full text, ready to send, in the victim's voice. State only facts saved in the "
-            "case file: never say something was done unless the case file has its date, and name "
-            "a rule only as the case file's sources list does. For anything the letter needs that "
-            "isn't saved (their name, account number), leave a blank in square brackets, like "
-            "[your name]. Never an OTP, PIN, password or full card number."
-        ),
-    )
+    body: str = Field(min_length=20, max_length=6000)
+    story: str | None = None
 
 
 def propose(outbox: list[Proposal], args: Draft) -> tuple[Proposal, list[str]]:
@@ -157,7 +128,8 @@ def propose(outbox: list[Proposal], args: Draft) -> tuple[Proposal, list[str]]:
     return proposal, superseded
 
 
-_BLANK = re.compile(r"\[[^\[\]\n]{1,60}\]")
+# Up to 80 characters: the longest blank code writes is 64 ("[reference of each transaction, ...]").
+_BLANK = re.compile(r"\[[^\[\]\n]{1,80}\]")
 
 
 def blanks(text: str) -> list[str]:
@@ -165,11 +137,19 @@ def blanks(text: str) -> list[str]:
     return list(dict.fromkeys(_BLANK.findall(text)))
 
 
-def mailto_link(proposal: Proposal) -> str:
+def without_blanks(text: str) -> str:
+    """The text with each [blank] replaced by a space: what it says before the victim fills in."""
+    return _BLANK.sub(" ", text)
+
+
+def mailto_link(proposal: Proposal, with_body: bool = True) -> str:
     """A link that opens the victim's email app with the draft filled in. Nothing is sent.
 
     Line breaks in the body go as CRLF, as the mailto standard requires (RFC 6068, section 5).
     """
     to = quote(proposal.to_address or "", safe="@")
+    link = f"mailto:{to}?subject={quote(proposal.subject)}"
+    if not with_body:
+        return link
     body = proposal.body.replace("\r\n", "\n").replace("\n", "\r\n")
-    return f"mailto:{to}?subject={quote(proposal.subject)}&body={quote(body)}"
+    return f"{link}&body={quote(body)}"

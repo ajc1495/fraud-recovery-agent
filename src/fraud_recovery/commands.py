@@ -5,14 +5,18 @@ reads the full draft, types "yes", and the store records the approval of that ex
 hash). The model only learns the outcome from the case file on its next call.
 
 `HowCheck` asks the victim to confirm how the money left (why: confirm.py). Nothing can be
-approved while that question is open.
+approved while that question is open, nor a draft the facts have moved on from, and an
+Ombudsman complaint only after the victim has answered the form's two questions about other
+proceedings (ombudsman.py).
 """
 
+import tempfile
 import webbrowser
 from collections.abc import Callable, Mapping
 from datetime import date
 from decimal import Decimal
 from enum import Enum
+from pathlib import Path
 
 from fraud_recovery.case import Case
 from fraud_recovery.confirm import (
@@ -24,7 +28,9 @@ from fraud_recovery.confirm import (
     needs_answer,
 )
 from fraud_recovery.deadlines import MoneyLeft, format_day
+from fraud_recovery.drafting import stale
 from fraud_recovery.letters import bank_complaint
+from fraud_recovery.ombudsman import FORM_QUESTIONS
 from fraud_recovery.outbox import (
     DraftKind,
     OutboxError,
@@ -70,6 +76,9 @@ APPROVE_QUESTION = (
     "Approve exactly this text? Type yes to approve: "
 )
 
+
+# Longer email links get cut short: Windows passes on about 2,000 characters of one.
+MAILTO_LIMIT = 1900
 
 YES = frozenset({"yes", "y", "yeah", "yep", "right", "correct", "haan", "han", "haa", "ha", "ji"})
 NO = frozenset({"no", "n", "nope", "wrong", "nahi", "nahin"})
@@ -139,6 +148,8 @@ class HowCheck:
         )
         if answer.letter is not None:
             self.say("Your letter to the bank is updated with this.")
+        if answer.rewritten:
+            self.say("Your other waiting letters are updated with this too.")
         for line in new_draft_lines(before, self.case):
             self.say(line)
         if answer.withdrawn:
@@ -170,6 +181,7 @@ class OutboxCommands:
         ask: Callable[[str], str] = input,
         say: Callable[[str], None] = print,
         open_link: Callable[[str], object] = webbrowser.open,
+        letters_dir: Path | None = None,
     ) -> None:
         self.store = store
         self.case_id = case_id
@@ -177,6 +189,11 @@ class OutboxCommands:
         self.ask = ask
         self.say = say
         self.open_link = open_link
+        if letters_dir is None:  # next to the database, which already holds the case
+            on_disk = store.path != ":memory:"
+            base = Path(store.path).parent if on_disk else Path(tempfile.gettempdir())
+            letters_dir = base / "letters"
+        self.letters_dir = letters_dir
         self.check_how = HowCheck(store, case_id, case, ask, say)
         self._commands: dict[str, Callable[[str], str | None]] = {
             "outbox": self.list_drafts,
@@ -233,6 +250,16 @@ class OutboxCommands:
             if draft.status is not OutboxStatus.PROPOSED:
                 self.say(f"Draft {draft.id} no longer fits your answer. Read the new one first.")
                 return message
+        if stale(self.case, draft):
+            self.say(
+                f"Not approved: draft {draft.id} was written before your case changed, so it may "
+                "be wrong now. Ask the agent to write it again."
+            )
+            return message
+        if draft.kind is DraftKind.OMBUDSMAN_COMPLAINT:
+            stop = self._form_questions(draft)
+            if stop is not None:
+                return stop
         for line in draft_lines(draft):
             self.say(line)
         answer = self.ask(APPROVE_QUESTION)
@@ -247,6 +274,30 @@ class OutboxCommands:
         self.say(_how_to_send(approved))
         return message
 
+    def _form_questions(self, draft: Proposal) -> str | None:
+        """The Ombudsman form's questions only the victim can answer. The form says No to both,
+        so a Yes rejects the draft, and the agent hears why. None: both were No."""
+        self.say("\nTwo questions from RBI's complaint form, which only you can answer.")
+        for question, reason in FORM_QUESTIONS:
+            self.say(question)
+            typed = self.ask("Type yes or no: ").strip()
+            word = typed.lower().strip(" .!")
+            if word in NO:
+                continue
+            if word not in YES:
+                self.say("Not approved: answer yes or no first. You can /approve it again later.")
+                return typed or None
+            self.store.decide(self.case_id, draft.id, OutboxStatus.REJECTED)
+            self.say(
+                "Then the Ombudsman can't take this complaint, so I didn't approve it. "
+                "The agent will help you with what you can do instead."
+            )
+            return (
+                f"I told the app that {reason}, so it didn't approve the Ombudsman complaint. "
+                "What can I do now?"
+            )
+        return None
+
     def reject(self, draft_id: str) -> None:
         draft = self.store.decide(self.case_id, self._draft(draft_id).id, OutboxStatus.REJECTED)
         self.say(f"Rejected {draft.id}. Tell the agent what to change and it will write a new one.")
@@ -255,10 +306,21 @@ class OutboxCommands:
         draft = self._draft(draft_id)
         if draft.status is not OutboxStatus.APPROVED:
             raise OutboxError(f"draft {draft.id} is {draft.status}; only an approved draft opens")
-        self.open_link(mailto_link(draft))
+        link = mailto_link(draft)
+        if len(link) <= MAILTO_LIMIT:
+            self.open_link(link)
+            self.say("Opened your email app. Check the text before you send it.")
+            return
+        # Too long to go through the link whole: the address and subject go, the text is saved.
+        self.letters_dir.mkdir(parents=True, exist_ok=True)
+        path = self.letters_dir / f"{self.case_id}-{draft.id}.txt"
+        to = draft.to_address or BANK_ADDRESS
+        path.write_text(f"To: {to}\nSubject: {draft.subject}\n\n{draft.body}\n", encoding="utf-8")
+        self.open_link(mailto_link(draft, with_body=False))
         self.say(
-            "Opened your email app. Check the text before you send it; if it is cut short, "
-            f"copy it from /show {draft.id}."
+            "This letter is too long for your email app to fill in by itself, so it opened with "
+            f"only the address and subject. Copy the text into the email from /show {draft.id}, "
+            f"or from this file: {path}"
         )
 
     def sent(self, draft_id: str) -> None:
@@ -306,10 +368,14 @@ def _how_to_send(draft: Proposal) -> str:
         )
     else:
         where = f"Send it to {draft.to_address}."
-    return (
-        f"{where} /open {draft.id} opens your email app with it filled in. "
-        f"After sending, type /sent {draft.id}."
-    )
+    if len(mailto_link(draft)) <= MAILTO_LIMIT:
+        opens = f"/open {draft.id} opens your email app with it filled in."
+    else:
+        opens = (
+            f"/open {draft.id} opens your email app with the address and subject; the text is "
+            "too long to go with them, so the app saves it for you to copy in."
+        )
+    return f"{where} {opens} After sending, type /sent {draft.id}."
 
 
 # The facts in the victim's words, for the line that shows what was really saved.

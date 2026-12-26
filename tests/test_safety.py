@@ -525,23 +525,19 @@ def test_the_timeline_records_the_gates(tmp_path):
         store.close()
 
 
-def test_propose_action_refuses_a_draft_with_an_unlisted_number():
-    case = Case(
-        today=TODAY,
-        known={"transaction_date": date(2027, 1, 3), "gross_loss_inr": Decimal(40_000)},
-    )
+def test_a_story_with_an_unlisted_number_is_refused():
+    case = Case(today=TODAY)
+    case.record({"transaction_date": date(2027, 1, 3), "gross_loss_inr": Decimal(40_000),
+                 "reported_to_bank_on": date(2027, 1, 3), "bank_replied_on": TODAY,
+                 "bank_outcome": "rejected"})  # fmt: skip
     result = default_registry().execute(
         ToolCall(
             id="c1",
-            name="propose_action",
-            arguments={
-                "kind": "reply_to_bank",
-                "subject": "Refund",
-                "body": "Please call me on 98765 43210 about the refund of ₹40,000.",
-            },
+            name="draft_letter",
+            arguments={"kind": "reply_to_bank", "story": "Please call me on 98765 43210."},
         ),
         case,
     )
     assert result.is_error
-    assert result.content.startswith("Nothing was drafted: the draft gives a phone number")
+    assert result.content.startswith("Nothing was drafted: the story gives a phone number")
     assert case.outbox == []

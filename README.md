@@ -3,7 +3,7 @@
 An AI case agent for victims of digital banking fraud in India (UPI, cards, net banking). It tells them what to do, in what
 order and by when, prepares every complaint, and stays with the case until it closes.
 
-> **Status: early development (M2 of 6 done, M3 next).** Not ready for real cases yet. When it is, it will be
+> **Status: early development (M2 of 6 done, M3 in progress).** Not ready for real cases yet. When it is, it will be
 > assistance, not legal advice.
 
 ## Why
@@ -58,6 +58,13 @@ runs on a scripted fake model.
   facts the victim gave, citing the RBI rules that apply to the fraud's date, with blanks for anything the app doesn't
   know (name, account number, UTR). It can be drafted in the first message, even before the date is known. In live
   tests, model-written letters claimed things the victim never said.
+- **The later letters** ([`ombudsman.py`](src/fraud_recovery/ombudsman.py), [`bank_letters.py`](src/fraud_recovery/bank_letters.py)):
+  the RBI Ombudsman complaint (on the form in the 2026 scheme), a reply to the bank when it rejects the claim or refunds
+  only part, and the application for RBI's one-time compensation. Code writes them too, and each refuses to be written
+  when it would be too early, too late or missing a fact, saying why. The model may add only what happened, in the
+  victim's words, and code checks that part ([`story.py`](src/fraud_recovery/story.py)): no number the case file
+  doesn't have, no claim about who paid or about a code that the victim hasn't confirmed, no report without its date.
+  Before the Ombudsman complaint is approved, the app asks the victim the form's two questions only they can answer.
 - **How the money left**: taken without the victim, a code tricked out of them, paid under threat ("digital arrest") or
   paid after being deceived. It decides which RBI liability rules apply, so the agent asks before saying the bank must
   refund. A deceived payment likely isn't covered, and the victim is told so kindly instead of being left to hope; a
@@ -76,7 +83,8 @@ runs on a scripted fake model.
   from the victim's message before it is saved, logged or shown to the model, and the victim is told not to share them.
   Every reply is checked before the victim sees it: a phone number, link or email that isn't on the verified list, or a
   request for a secret, is blocked, the model gets one chance to fix it, and otherwise code replies safely. Drafts get the
-  same check. These are deterministic checks with tests, not a model's judgement.
+  same check, and a draft that no longer matches the case can't be approved. These are deterministic checks with
+  tests, not a model's judgement.
 - **MCP server** ([`mcp_server.py`](src/fraud_recovery/mcp_server.py)): the deterministic core as tools any MCP client can
   use (Claude Desktop, Claude Code, another agent): the dated checklist, the compensation check, rule search, official
   contacts and the bank complaint letter. It is read-only and keeps nothing: the facts come with each call (see below).
