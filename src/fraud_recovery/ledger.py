@@ -177,6 +177,15 @@ def too_many(case: Case) -> int | None:
     return len(found.taken) + len(found.back)
 
 
+def for_pack(case: Case) -> Ledger | None:
+    """The confirmed payments an evidence pack may hold (pack.py): None when there are none or
+    when they don't fit the case's facts. Unlike a letter, a pack can list any number."""
+    found = ledger(case.payments)
+    if found is None or disagreements(found, case.letter_facts):
+        return None
+    return found
+
+
 def letters_problems(case: Case) -> list[str]:
     """Why the letters don't list the confirmed payments; empty if they do or there are none."""
     found = ledger(case.payments)

@@ -198,10 +198,15 @@ def _payment_lines(case: Case) -> list[str]:
     elif counted and (count := too_many(case)):
         lines.append(
             f"There are {count} of these payments, more than a letter can list: the letters "
-            "leave the transactions as [blanks] for the victim to fill in."
+            "leave the transactions as [blanks] for the victim to fill in. The evidence pack "
+            "lists them all: the victim makes it with /pack."
         )
     elif counted:
-        lines.append("The letters list these payments, with their bank references.")
+        lines.append(
+            "The letters list these payments, with their bank references. The victim can make "
+            "an evidence pack of them with /pack: a PDF with their bank's messages and "
+            "screenshots, to attach to complaints."
+        )
     if waiting := sum(r.status is Status.FOUND for r in case.payments):
         lines.append(
             f"Payments read from the victim's messages that they haven't checked yet: {waiting}. "

@@ -34,7 +34,7 @@ from fraud_recovery.deadlines import (
     ombudsman_deadline,
     rules_cover,
 )
-from fraud_recovery.ledger import for_letters
+from fraud_recovery.ledger import for_letters, for_pack
 from fraud_recovery.letters import (
     CantDraft,
     account_text,
@@ -114,11 +114,18 @@ def ombudsman_complaint(case: Case, story: str | None) -> tuple[str, str]:
         "loss of time, expenses, harassment and mental anguish.)",
     ]
     documents = [
-        f"1. Proof of my complaint to the bank of {format_day(facts.reported_to_bank_on)}: "
+        f"Proof of my complaint to the bank of {format_day(facts.reported_to_bank_on)}: "
         "[a copy of the complaint, or the bank's acknowledgement]",
-        *([f"2. The bank's reply of {format_day(replied)}"] if replied else []),
-        f"{3 if replied else 2}. [other documents, such as statements and screenshots]",
+        *([f"The bank's reply of {format_day(replied)}"] if replied else []),
     ]
+    if for_pack(case):  # the payments fit the facts, so the app can make the pack
+        documents += [
+            "The fraudulent transactions, with my bank's messages and screenshots of them [the "
+            "evidence pack: the PDF the app makes when you type /pack]",
+            "[other documents, such as bank statements]",
+        ]
+    else:
+        documents.append("[other documents, such as statements and screenshots]")
     paragraphs = [
         "To: The RBI Ombudsman, Centralised Receipt and Processing Centre, Reserve Bank of "
         "India, Chandigarh",
@@ -129,7 +136,7 @@ def ombudsman_complaint(case: Case, story: str | None) -> tuple[str, str]:
         "(I) Details of the complainant\n" + "\n".join(complainant),
         "(II) Details of the complaint\n" + "\n".join(against),
         *details,
-        "Documents attached:\n" + "\n".join(documents),
+        "Documents attached:\n" + "\n".join(f"{n}. {d}" for n, d in enumerate(documents, 1)),
         "Declaration: I declare that the information furnished above is true and correct.",
         "Yours faithfully,\n[your name]",
     ]
