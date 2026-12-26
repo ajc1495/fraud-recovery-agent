@@ -14,6 +14,12 @@ dependencies = [
   "python-dotenv>=1.0",
   # The MCP server (mcp_server.py). Capped below 3: the SDK renamed its server class in 2.0.
   "mcp>=2.3,<3",
+  # Search over the banks' policies (bank_policies.py, retrieval.py): reading the PDFs, and
+  # embeddings computed on the CPU. fastembed brings numpy, onnxruntime and the stemmer.
+  "pypdf>=6",
+  "fastembed>=0.10,<0.11",
+  "numpy>=1.26",
+  "py-rust-stemmers>=0.1",
 ]
 
 [project.scripts]

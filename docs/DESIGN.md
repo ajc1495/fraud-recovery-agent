@@ -217,14 +217,14 @@ Only code moves a case between stages, and only along allowed edges.
 | **Bank-reply reader** | The victim pastes (or later forwards) the bank's reply. The quarantined extractor turns it into fields (outcome, reasons given, compensation mentioned, documents asked for); code checks them against the rules and the agent drafts the response | Quarantined LLM + code |
 | **Scheduler** | Daily: when a deadline arrives (the bank's time running out, the Ombudsman window opening or closing, a compensation payment due), it **wakes the agent** for that case. The agent re-plans, prepares the next step as a proposed action and notifies the victim (web push or email). Plain reminders for the victim's own deadlines | Code (+ LLM on wake-up) |
 | **Case store** ✅ (v0: SQLite) | The **database is the memory**, not the chat history. Each turn rebuilds a compact context (the case file) from the case record. One transaction per turn saves the facts, the new messages and the timeline together; model calls are logged as they happen, failures included | SQLite → Postgres |
-| **Bank policy search (RAG)** | RBI's rules defer to "the bank's policy" in places (e.g. liability after 5 days, 76M; resolution time, 76Q), and every bank must publish its customer-protection policy (76A). We collect these policies and run **hybrid search** (keywords + embeddings, computed locally for free) so the agent can quote *the victim's own bank's* policy, with a citation | Code (retrieval) + LLM (reading) |
+| **Bank policy search (RAG)** ✅ (v0) | RBI's rules defer to "the bank's policy" in places (e.g. liability after 5 days, 76M; resolution time, 76Q), and every bank must publish its customer-protection policy (76A). Tool `search_bank_policy` quotes *the victim's own bank's* policy, with the page. **Sources** ([`bank_policies.toml`](../src/fraud_recovery/data/bank_policies.toml)): nine banks' policies, each from the bank's own site, pinned by SHA-256, with the date checked; the PDFs aren't in the repository, and a file the bank has changed is set aside, not used. Only each policy's part on unauthorised electronic transactions is indexed (page ranges): most files are a whole compensation policy, and their cheque and locker clauses outranked the fraud ones. **Passages**: the policy's own clauses, up to 300 words, with a 60-word overlap so a table row stays with its amount. **Search** ([`retrieval.py`](../src/fraud_recovery/retrieval.py)): BM25 written by hand plus embeddings (bge-small, run locally with fastembed: free, and no text leaves the machine), merged by reciprocal rank fusion; 5 passages. **Measured** ([`evals/retrieval.py`](../src/fraud_recovery/evals/retrieval.py)): the right passage is in the top 5 for 44 of 45 questions and 33 of 33 held-out ones, against 84–94% for keywords or embeddings alone. Contacts in a passage that aren't on the allowlist are removed before the model reads it. ICICI, Axis and Bank of Baroda are still missing (no PDF on their sites, or a broken link) | Code (retrieval) + LLM (reading) |
 | **MCP server** ✅ (v0) | Publishes the deterministic core over the Model Context Protocol, so **any** MCP-capable assistant (Claude Desktop, Claude Code, another agent) can give correct RBI deadlines ([`mcp_server.py`](../src/fraud_recovery/mcp_server.py)). Five **read-only** tools: `plan_case` (the dated checklist, or the urgent steps while the date or amount is missing), `check_compensation`, `search_rules`, `get_official_contacts`, `draft_bank_complaint`; resources for the rule cards and the official contacts. **Stateless:** the facts come with every call, go through the same checks as `record_facts`, and nothing is stored, so there are no drafts, no outbox and nothing that sends; the approval gate stays in our app. Each tool is a thin wrapper over the agent's own tool, and parity tests check that both give exactly the same answer. Texts that name the agent's own tools (`record_facts`) are replaced for MCP clients, and a test checks no such name gets through. Transport: stdio for local clients; streamable HTTP can come with deployment (M5). Built on the official MCP Python SDK (a protocol library, not an agent framework). Our own agent keeps calling the same functions in-process | Code |
 
 ✅ = built (M1 and M2).
 
 **Tools the agent can call.** Built: `get_case`, `record_facts`, `get_action_plan`, `check_compensation`, `search_rules`,
-`get_official_contacts`, `draft_bank_complaint`, `draft_letter` (the Ombudsman complaint, the reply to the bank, the compensation
-application, with an optional checked story). Still to come: `extract_from_evidence`,
+`search_bank_policy`, `get_official_contacts`, `draft_bank_complaint`, `draft_letter` (the Ombudsman complaint, the reply to the
+bank, the compensation application, with an optional checked story). Still to come: `extract_from_evidence`,
 `build_evidence_pack`, `schedule_follow_up`, `mark_action_done`, `analyze_bank_reply`.
 There is deliberately **no** `send` tool: sending happens only through the approval gate. Each tool is a typed function with a Pydantic
 schema that never raises: errors come back as readable results the model can act on.
@@ -257,8 +257,9 @@ schema that never raises: errors come back as readable results the model can act
      On a mask, the reply starts with a fixed notice written by code. A bare number without a keyword isn't masked: it can't be told
      from an amount.
    - *Output gate*, on the model's final reply: emails, links and bare domains must match the allowlist exactly (look-alikes such as
-     `cybercrime.gov.in.example.com` fail); phone numbers are caught by shape (mobiles, 1800/1860 toll-free, landlines) and after words
-     like "call" or "dial", so even "call 112" is refused; a sentence asking for an OTP, PIN, CVV, password or card number is refused
+     `cybercrime.gov.in.example.com` fail); phone numbers are caught by shape however the digits are grouped (mobiles, 1800/1860 toll-free,
+     landlines with an STD code, "(022) 6155 3705" too) and after words like "call", "dial", "SMS" or "helpline No.", so even "call 112"
+     is refused; a sentence asking for an OTP, PIN, CVV, password or card number is refused
      unless it warns ("never", "don't") or asks about the past ("did you share…"). A refused reply gets **one retry** with the reason;
      the refused text and the reason go to the model for that call only, never into the saved conversation. A second refusal ends the
      turn with a safe reply written by code (with 1930).
@@ -267,6 +268,10 @@ schema that never raises: errors come back as readable results the model can act
    - *No letters in the chat*: a reply containing a letter (an opening, a subject line or a closing, as Indian letters and emails
      word them) is refused the same way. Letters are written by code or saved as drafts, so the victim approves exactly what they
      sign. In the first evaluation the model typed its own, saying the victim had done things they hadn't.
+   - *Text from outside*: passages of a bank's policy go through the output gate's own contact check before the model reads them;
+     unlisted numbers, links and emails are replaced by a marker (a bank's PDF lists its own helplines and SMS short codes), and a
+     sentence the gate would read as asking for a secret is cut. So whatever the model quotes, the gate lets through. The policy
+     search runs offline: the model files are downloaded once, by the build command, never during a chat.
    - *Grounding*: amounts and dates in a reply that appear nowhere in the case file or the conversation are logged per turn, not yet
      blocked (point 5).
    - *What was saved*: after each reply, code lists the facts that turn really saved or removed. A model once told the victim
@@ -401,7 +406,9 @@ a **model-agnostic LLM interface** (fake model in tests; free Groq/Gemini tiers 
 **Claude Haiku 5.5** through the official `anthropic` SDK for the live app and the final evaluation), with **our own hand-built agent
 loop** (no agent framework, so every part can be explained) · the official **MCP Python SDK** (`mcp`, 2.x) for the MCP server ·
 Docker · a small cloud host.
-Retrieval starts simple, with tags plus keyword search over rule cards; embeddings are added where evaluation shows we need them.
+Retrieval: keyword search over the rule cards (small and well titled); for the banks' policies, hand-written BM25 plus local
+embeddings (`fastembed`, ONNX, bge-small-en-v1.5), with `pypdf` to read the PDFs. Embeddings were added because the evaluation
+showed keywords alone missed one question in six.
 A small PDF library for the evidence pack (chosen in M3).
 
 ## 10. Milestones
@@ -473,3 +480,9 @@ from day one, and a monthly spend cap in code refuses to run past it.
    and refuse to be written when a step isn't open yet or a fact is missing. The model may add what happened in the victim's
    words, which code checks for contacts, secrets, numbers and claims the case file doesn't support. The alternative, model
    drafts checked afterwards, failed in live tests: every model-written bank complaint stated things that never happened.
+10. **The banks' policies are searched, not summarised, and only their fraud part.** The agent gets the bank's own words with
+    the page, and RBI's rules stay first: where a passage gives the victim less, RBI's rules apply. Hybrid search because
+    measured: keywords and embeddings each missed different questions. The pages, passage size, overlap and number of
+    results were chosen on one question set and checked on a second one written later. Hand-picked page ranges were
+    the alternative to a classifier that finds the fraud sections: nine policies are few enough to read, and each range is
+    tied to the file's hash, so a changed file must be read again.

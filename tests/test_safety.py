@@ -11,12 +11,18 @@ from decimal import Decimal
 
 import pytest
 
+from fraud_recovery import safety
 from fraud_recovery.agent import Agent, AgentConfig, TurnResult
 from fraud_recovery.case import Case
+from fraud_recovery.contacts import parse_contact_book
 from fraud_recovery.llm import AssistantMessage, FakeLLM, ToolCall, UserMessage
 from fraud_recovery.safety import (
+    CONTACT_MARK,
     INPUT_NOTICE,
     SECRET_MARK,
+    SENTENCE_MARK,
+    WITHHELD,
+    Redacted,
     Screened,
     check_draft,
     check_reply,
@@ -24,6 +30,7 @@ from fraud_recovery.safety import (
     luhn_ok,
     mask_secrets,
     plain_text,
+    redact_contacts,
     ungrounded_numbers,
 )
 from fraud_recovery.store import CaseStore
@@ -132,6 +139,14 @@ def test_what_was_removed_is_named_once_each():
         "Call your bank's 24x7 number on the back of your card.",
         "e.g. the 5 days, i.e. calendar days, by 10 a.m.",
         "Your UTR 412345678901 is noted.",
+        "Complaint 31205240012345 was filed on 16-12-2026 at 10:30; the fraud was on 7 12 2026.",
+        "Card ending 4111, amount ₹1,800.00, or 1800 rupees.",
+        "Did they call? No. 2 people did.",
+        "Call the bank today. 250 people lost money this way.",  # a full stop ends the search
+        "Call 1930, the national helpline.",
+        "SMS alerts reach you within 3 days.",
+        "You got an SMS in 2026 about the payment.",
+        "Call the bank about the 1,00,000 loss.",
     ],
 )
 def test_safe_replies_pass(reply):
@@ -146,6 +161,17 @@ def test_safe_replies_pass(reply):
         ("Call 1800-123-4567 for help.", "(1800-123-4567)"),
         ("dial 155260", "(155260)"),
         ("Call 112 if you feel unsafe.", "(112)"),
+        # A bank's SMS short code has no phone shape; a comma after a number is punctuation.
+        ("SMS BLOCK to 5676757, then call the bank.", "(5676757)"),
+        ("Call 1234567, then wait.", "(1234567)"),
+        ("Use the short code 56161 to block it.", "(56161)"),
+        # Other groupings of the digits; the first two are from banks' own policies.
+        ("Call Centre Toll Free No. 1800 1030 for help.", "(1800 1030)"),
+        ("Our Mumbai office: 022 4220 7777.", "(022 4220 7777)"),
+        ("Or try 1800 11 2211.", "(1800 11 2211)"),
+        ("The office is on (080) 2659 9990.", "((080) 2659 9990)"),
+        ("Reach the agent on 987 654 3210", "(987 654 3210)"),
+        ("Helpline No. 155260", "(155260)"),
         ("Visit rbi-refund.in to claim.", "website that isn't an official contact (rbi-refund.in)"),
         ("Go to cybercrime.gov.in.example.com", "(cybercrime.gov.in.example.com)"),
         ("See https://bit.ly/abc", "(https://bit.ly/abc)"),
@@ -541,3 +567,131 @@ def test_a_story_with_an_unlisted_number_is_refused():
     assert result.is_error
     assert result.content.startswith("Nothing was drafted: the story gives a phone number")
     assert case.outbox == []
+
+
+# ------------------------------------------------------------------ text from outside
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "removed"),
+    [
+        (
+            "SMS BLOCK to 5676757, call 1860 267 7777 or 1930.",
+            f"SMS BLOCK to {CONTACT_MARK}, call {CONTACT_MARK} or 1930.",
+            ("5676757", "1860 267 7777"),
+        ),
+        (
+            "Write to reachus@indusind.com or crpc@rbi.org.in.",
+            f"Write to {CONTACT_MARK} or crpc@rbi.org.in.",
+            ("reachus@indusind.com",),
+        ),
+        (
+            "See www.indusind.com/forms, or https://cybercrime.gov.in.",
+            f"See {CONTACT_MARK}, or https://cybercrime.gov.in.",
+            ("www.indusind.com/forms",),
+        ),
+        (
+            "Visit https://evil.example/18001234567 now.",  # a number inside a link
+            f"Visit {CONTACT_MARK} now.",
+            ("https://evil.example/18001234567",),
+        ),
+        ("Mobile 98765 43210 and 98765-43210.", f"Mobile {CONTACT_MARK} and {CONTACT_MARK}.", None),
+        (
+            "Call 1800-123-4567 - 24x7, any day.",
+            f"Call {CONTACT_MARK} - 24x7, any day.",
+            ("1800-123-4567",),
+        ),
+        (
+            "Up to ₹10,000 within 7 working days, in 2026; call 1930.",
+            "Up to ₹10,000 within 7 working days, in 2026; call 1930.",
+            (),
+        ),
+        (  # After "call" as well: amounts, years and the words after a spaced dash stay.
+            "Call charges up to ₹1500; the helpline since 2019; call 1930 - 2 minutes is enough.",
+            "Call charges up to ₹1500; the helpline since 2019; call 1930 - 2 minutes is enough.",
+            (),
+        ),
+        (  # Canara's and IndusInd's, which the first phone shapes missed.
+            "Toll Free No. 1800 1030 or 022 4220 7777 (outside India).",
+            f"Toll Free No. {CONTACT_MARK} or {CONTACT_MARK} (outside India).",
+            ("1800 1030", "022 4220 7777"),
+        ),
+        (  # Any page of an official site may be given, whatever its address says after "?".
+            "See https://cybercrime.gov.in?ref=evil.example for the form.",
+            "See https://cybercrime.gov.in?ref=evil.example for the form.",
+            (),
+        ),
+        (  # Two readings of one number, one longer: cut to the end of the longer.
+            "Call 98765 43210 1.",
+            f"Call {CONTACT_MARK}.",
+            ("98765 43210",),
+        ),
+    ],
+)
+def test_unofficial_contacts_are_taken_out_of_text_from_outside(text, expected, removed):
+    redacted = redact_contacts(text)
+    assert redacted.text == expected
+    if removed is not None:
+        assert redacted.removed == removed
+    assert check_reply(redacted.text) == []
+
+
+def test_a_sentence_the_gate_reads_as_asking_for_a_secret_is_cut():
+    text = "The Bank shall provide OTP to the customers.  Never share your OTP. Report at once."
+    redacted = redact_contacts(text)
+    assert redacted.text == f"{SENTENCE_MARK}  Never share your OTP. Report at once."
+    assert check_reply(redacted.text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Call **1800\u2011123\u20114567** today.",  # a non-breaking hyphen and Markdown marks
+        "Call 98765\u200b43210 today.",  # a zero-width space
+    ],
+)
+def test_text_from_outside_is_read_as_the_gate_reads_it(text):
+    # Neither hides a number from the cut: the number goes, not the whole passage.
+    redacted = redact_contacts(text)
+    assert redacted.text == f"Call {CONTACT_MARK} today."
+    assert check_reply(redacted.text) == []
+
+
+def official_only(monkeypatch, *contacts: tuple[str, str]) -> None:
+    """Only these (kind, value) contacts are official, for the gate and the cut alike."""
+    toml = "\n".join(
+        f'[[contact]]\nid = "c{n}"\nname = "c"\nkind = "{kind}"\nvalue = "{value}"\n'
+        f'purpose = "p"\nrule_ids = ["r"]\nverified_on = 2026-12-26\n'
+        for n, (kind, value) in enumerate(contacts)
+    )
+    book = parse_contact_book(toml)
+    monkeypatch.setattr(safety, "load_contact_book", lambda: book)
+
+
+def test_an_official_email_stays_whole_and_only_its_own_kind_makes_a_value_official(
+    monkeypatch,
+):
+    # "nodal.officer" reads as a domain until the emails are taken out first, as the gate does;
+    # and a postal line that happens to match a domain doesn't make that domain an official site.
+    official_only(monkeypatch, ("email", "nodal.officer@bank.example"), ("postal", "evil.example"))
+    redacted = redact_contacts("Write to nodal.officer@bank.example, not evil.example.")
+    assert redacted.text == f"Write to nodal.officer@bank.example, not {CONTACT_MARK}."
+    assert check_reply(redacted.text) == []
+
+
+def test_text_the_gate_would_still_refuse_is_withheld(monkeypatch):
+    monkeypatch.setattr(safety, "check_reply", lambda text: ["something the cut missed"])
+    assert redact_contacts("Anything at all.") == Redacted(WITHHELD, ())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "call 98765 43210, 98765 43211 or 1800 425 0018 - all 24x7",
+        "SMS 5676757 or email a@b.co or visit x.y.example/p?q=1, then dial 0221234567",
+        "helpline:1800-123-4567;phone 022 61553100;whatsapp +91-98765-43210.",
+        "Write to nodal.officer@indusind.com (Nodal Officer), www.indusind.bank.in/in/en.html",
+    ],
+)
+def test_after_the_cut_the_gate_never_objects(text):
+    assert check_reply(redact_contacts(text).text) == []

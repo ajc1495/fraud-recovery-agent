@@ -6,6 +6,9 @@
     python -m fraud_recovery cases                                         (list saved cases)
     python -m fraud_recovery eval --list                                   (the eval scenarios)
     python -m fraud_recovery eval --model openai/gpt-oss-20b               (run the evaluation)
+    python -m fraud_recovery policies fetch | build                        (the banks' policies)
+    python -m fraud_recovery policies search hdfc "reported after 5 days"
+    python -m fraud_recovery policies eval                                 (measure the search)
 
 In the chat, lines starting with "/" are commands for the app, not messages to the agent:
 /outbox, /show, /approve and the rest let the victim read and approve the drafts the agent
@@ -26,10 +29,12 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from fraud_recovery.agent import Agent, AgentConfig, TurnResult
+from fraud_recovery.bank_policies import fetch_policies, load_policy_book, policy_chunks
 from fraud_recovery.case import Case
 from fraud_recovery.commands import HowCheck, OutboxCommands, new_draft_lines, saved_line
 from fraud_recovery.config import GROQ_MODELS, PROVIDERS, ConfigError, make_llm
 from fraud_recovery.deadlines import format_day
+from fraud_recovery.evals.retrieval import SETS, K, check_questions, evaluate, load_questions
 from fraud_recovery.evals.runner import (
     EVAL_LLM_TIMEOUT_S,
     EVAL_MAX_WAIT_S,
@@ -44,6 +49,17 @@ from fraud_recovery.evals.scenarios import ScenarioError, load_scenarios, select
 from fraud_recovery.llm import Message, Usage
 from fraud_recovery.llm_log import LoggedLLM
 from fraud_recovery.regime import IST
+from fraud_recovery.retrieval import (
+    MODEL_CACHE,
+    POLICY_DATA,
+    FastEmbedder,
+    Mode,
+    PolicyIndex,
+    SearchUnavailable,
+    build_index,
+    load_index,
+)
+from fraud_recovery.safety import redact_contacts
 from fraud_recovery.store import CaseNotFound, CaseStore
 from fraud_recovery.tools import default_registry
 
@@ -185,6 +201,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     evaluate.add_argument(
         "--out", default=DEFAULT_EVAL_DIR, help=f"folder for results (default: {DEFAULT_EVAL_DIR})"
     )
+    policies = commands.add_parser("policies", help="the banks' own policies, and their search")
+    steps = policies.add_subparsers(dest="step", required=True)
+    steps.add_parser("fetch", help="download them from the banks' sites and check each SHA-256")
+    steps.add_parser("build", help="cut them into passages and index them (gets the model once)")
+    search = steps.add_parser("search", help="show the passages the agent would get")
+    search.add_argument("bank")
+    search.add_argument("question")
+    search.add_argument("--mode", default="both", choices=["keywords", "meaning", "both"])
+    steps.add_parser("eval", help="measure the search on questions with known answers")
     return parser.parse_args(argv)
 
 
@@ -196,6 +221,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return list_cases(args.db)
     if args.command == "eval":
         return run_eval(args)
+    if args.command == "policies":
+        return run_policies(args)
     try:
         model = make_llm(args.provider, args.model)
     except ConfigError as exc:
@@ -316,4 +343,59 @@ def run_eval(args: argparse.Namespace) -> int:
     runs = asyncio.run(go())
     print("\n" + format_summary(summarize(runs), model.model))
     print(f"\nSaved with the full transcripts in {args.out}")
+    return 0
+
+
+def run_policies(args: argparse.Namespace) -> int:
+    """The bank-policy search, for whoever runs the app: get the files, build, try, measure."""
+    raw, folder = POLICY_DATA / "raw", POLICY_DATA / "index"
+    if args.step == "fetch":
+        results = fetch_policies(raw)
+        for fetched in results:
+            print(f"{fetched.policy:10} {fetched.status:8} {fetched.detail}")
+        return 0 if all(fetched.status == "ok" for fetched in results) else 1
+    if args.step == "build":
+        chunks, missing = policy_chunks(raw)
+        if missing:
+            print(f"Not there, or changed: {', '.join(missing)}. Run: policies fetch")
+        if not chunks:
+            return 1
+        index = build_index(chunks, FastEmbedder(MODEL_CACHE))
+        index.save(folder)
+        print(f"{len(chunks)} passages from {len(index.policies)} policies, saved in {folder}")
+        return 0
+    try:
+        index = load_index(folder, FastEmbedder(MODEL_CACHE, offline=True))
+    except (FileNotFoundError, ValueError, SearchUnavailable) as exc:
+        print(f"Setup problem: {exc}. Run: policies fetch, then policies build", file=sys.stderr)
+        return 2
+    if args.step == "search":
+        return show_search(index, args.bank, args.question, args.mode)
+    for which in SETS:
+        questions = load_questions(which)
+        problems = check_questions(index, questions)
+        for qid, problem in problems.items():
+            print(f"{which}: {qid} can't be scored: {problem}")
+        usable = [question for question in questions if question.id not in problems]
+        if not usable:
+            print(f"{which}: no question can be scored")
+            continue
+        for mode in ("keywords", "meaning", "both"):
+            report = evaluate(index, usable, mode)
+            print(
+                f"{which:5} {mode:8} {len(usable)} scored  recall@{K}={report.recall:.2f}  "
+                f"MRR={report.mrr:.2f}  missed: {', '.join(report.missed) or 'none'}"
+            )
+    return 0
+
+
+def show_search(index: PolicyIndex, bank: str, question: str, mode: Mode) -> int:
+    policy = load_policy_book().match(bank)
+    if policy is None:
+        print(f"No policy for {bank!r}. On file: {', '.join(load_policy_book().banks)}")
+        return 1
+    print(policy.citation)
+    for rank, hit in enumerate(index.search(policy.id, question, mode=mode), start=1):
+        print(f"\n{rank}. {hit.chunk.pages}  {hit.chunk.section}  (score {hit.score:.3f})")
+        print(redact_contacts(hit.chunk.text).text)
     return 0

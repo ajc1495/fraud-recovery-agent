@@ -1,0 +1,116 @@
+# Banks' own customer-protection policies: what the bank says it does when a customer reports an
+# unauthorised electronic payment. RBI's rules make every bank have one, approved by its board.
+#
+# Only the bank's official website is a source. The PDFs are the banks' documents, so they are not
+# in this repository: `python -m fraud_recovery policies fetch` downloads them to data/local, and
+# a file whose SHA-256 differs from the one here is reported, not used (the bank changed it, so
+# someone must read it again before the app quotes it).
+#
+# aliases: names a victim may use for the bank, matched exactly after lowercasing and dropping
+# punctuation, "the", "ltd" and "limited" (so "Bank of India" never matches Union Bank of India).
+# caution: what the agent must say along with a quote (for example, that the policy is old).
+# pages: the parts indexed, as [first, last] page ranges: the part on unauthorised electronic
+# banking transactions. Most of these files are a whole compensation policy (cheques, lockers,
+# pensions, credit reports, ...), and that text outranked the fraud clauses in search. The ranges
+# were read page by page against the file with this sha256; a changed file must be read again.
+# Not here yet: ICICI Bank and Bank of Baroda (no policy PDF found on their sites, 2026-12-26), and
+# Axis Bank (its link redirects without end).
+
+[[policy]]
+id = "sbi"
+bank = "State Bank of India"
+aliases = ["sbi", "state bank of india", "state bank", "sbi bank"]
+title = "Customer Rights, Grievance Redressal and Compensation Policy"
+version = "2021"
+url = "https://sbi.co.in/webfiles/uploads/files_2122/17112021-FINAL%20POLICY%20DOCUMENT.pdf"
+sha256 = "a24911977b45a7fb6097d485fd30b49ecaa53211f457cb1c8f74d9bd841a2792"
+checked_on = 2026-12-26
+pages = [[17, 19], [29, 34]]  # reporting and 90 days; 4.6 unauthorised transactions
+caution = "This is the bank's 2021 policy, the latest on its website; the bank may have changed it since."
+
+[[policy]]
+id = "hdfc"
+bank = "HDFC Bank"
+aliases = ["hdfc", "hdfc bank"]
+title = "Customer Protection Policy – Electronic Banking Transactions"
+version = "Version 2.6"
+url = "https://www.hdfc.bank.in/content/dam/hdfcbankpws/in/en/personal-banking/discover-products/our-corporate-commitment/customer-protection-policy.pdf"
+sha256 = "a213a5ec782226239db77d833083df80b232e77fc7c46ef8680138948bbbd353"
+checked_on = 2026-12-26
+pages = [[3, 11]]  # all but the cover, the contents and the forms at the end
+
+[[policy]]
+id = "kotak"
+bank = "Kotak Mahindra Bank"
+aliases = ["kotak", "kotak mahindra", "kotak mahindra bank", "kotak bank"]
+title = "Customer Compensation Policy"
+version = "the copy dated 25 Aug 2026"
+url = "https://www.kotak.bank.in/content/dam/Kotak/Customer-Service/Important-Customer-Information/Mandatory-Notices-Displayed-at-Branches/Section-C/customer-compensation-policy-25aug2026.pdf"
+sha256 = "0c05333de5029befe2ea8d0c67dd502da09145974b9cc619c3082c9645628f8e"
+checked_on = 2026-12-26
+pages = [[4, 7]]  # 1.1 reversal of erroneous debits, with the liability tables
+
+[[policy]]
+id = "pnb"
+bank = "Punjab National Bank"
+aliases = ["pnb", "punjab national bank", "punjab national"]
+title = "Customer Compensation Policy"
+version = "2026-27"
+url = "https://pnb.bank.in/downloadprocess.aspx?fid=j+8R5bIKNsyyHvBkWHQBVg%3D%3D"
+sha256 = "e76555b2d7e6e27afd2495f417de672a7c200e1c4dba7792aba490b413c6935e"
+checked_on = 2026-12-26
+pages = [[4, 8]]  # 2.4.1 to 2.4.7 (the file holds six policies)
+
+[[policy]]
+id = "canara"
+bank = "Canara Bank"
+aliases = ["canara", "canara bank"]
+title = "Policy on Compensation & Customer Protection for Limiting Liability of Customers in Unauthorized Electronic Banking Transactions"
+version = "Version 4.0, 2026-27"
+url = "https://www.canarabank.bank.in/documents/d/guest/cannet-uebt-policy-on-compensation-customer-protection-for-limiting-liability-of-customers-in-unauthorized-electronicvbankingtransactions-fy2026-27"
+sha256 = "e02ba9c5809eb0612d6b8f313373188b67201f4efa73fb76b0124bf9edcfd27f"
+checked_on = 2026-12-26
+pages = [[21, 31]]  # Chapter II, customer protection in UEBT
+
+[[policy]]
+id = "union"
+bank = "Union Bank of India"
+aliases = ["union bank of india", "union bank", "ubi"]
+title = "Compensation Policy"
+version = "2026-27"
+url = "https://www.unionbankofindia.bank.in/pdf/Compensation-Policy-2026-27.pdf"
+sha256 = "ba6cbf921696cfe0ec4ffbc25eabee159b6a20874dbb0d99ddec07133eb5dd78"
+checked_on = 2026-12-26
+pages = [[17, 25]]  # 20 unauthorised debits; 24 and 25 limiting liability
+
+[[policy]]
+id = "idfcfirst"
+bank = "IDFC FIRST Bank"
+aliases = ["idfc", "idfc first", "idfc first bank", "idfc bank"]
+title = "Customer Compensation Policy"
+version = "Version 2.2, approved 25 Apr 2026"
+url = "https://www.idfcfirst.bank.in/content/dam/idfcfirstbank/pdf/regulatory-disclosures/Customer-Compensation-Policy.pdf"
+sha256 = "d7d92bdbd18f750343a6cc3faf1dcacfdb8e376ece920ce6f4a12b9d162001c1"
+checked_on = 2026-12-26
+pages = [[12, 14]]  # 13 electronic banking transactions
+
+[[policy]]
+id = "indusind"
+bank = "IndusInd Bank"
+aliases = ["indusind", "indusind bank", "indus ind bank"]
+title = "Customer Protection Policy"
+version = "Version 6, January 2026"
+url = "https://www.indusind.bank.in/content/dam/regulatoryDisclosure/customer-policy/Customer-Protection-policy.pdf"
+sha256 = "5f1b8aa35b6f1c76cc86cc2d77478b60066e60ab96b1d4a05414c5b992d6e98e"
+checked_on = 2026-12-26
+pages = [[3, 9]]  # all but the cover and version pages
+
+[[policy]]
+id = "federal"
+bank = "Federal Bank"
+aliases = ["federal bank", "federal"]
+title = "Policy on Customer Protection – Limiting Liability of Customers in Unauthorised Electronic Banking Transactions"
+version = "September 2025"
+url = "https://www.federal.bank.in/documents/10180/0/Policy%20on%20Customer%20Protection%20%20Limiting%20Liability%20of%20Customers%20in%20Unauthorised%20Electronic%20Banking%20Transactions.pdf"
+sha256 = "43138ab5c3379d91bd680a8ce24d5f876bec3a73fbb5d68866e8a2bb2ce173e5"
+checked_on = 2026-12-26

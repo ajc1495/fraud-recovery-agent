@@ -1,0 +1,204 @@
+# A second set of questions, to check the search on topics it wasn't tuned on.
+# Written after the page ranges were chosen, before the passage size and number of results. The
+# settings were chosen on policy_questions.toml (this set agreed); if a change helps that file but
+# not this one, it was tuned to that file. Same format. Only banks whose policy answers the
+# question are asked (not every policy says who must prove negligence, or gives examples of
+# breaches).
+
+[[question]]
+id = "sbi.interest"
+bank = "sbi"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "sbi.proof"
+bank = "sbi"
+ask = "Who has to prove that I was careless?"
+expect = ['burden of prov|burden of proof|onus']
+
+[[question]]
+id = "sbi.after"
+bank = "sbi"
+ask = "If more money goes out after I have complained, who pays for it?"
+expect = ['after (?:the )?(?:reporting|notification|it is reported|being notified)|post (?:the )?(?:reporting|notification)|subsequent to (?:the )?(?:reporting|notification)']
+
+[[question]]
+id = "sbi.savings"
+bank = "sbi"
+ask = "What is the most I can lose on my savings account if I report a little late?"
+expect = ['10,000|10000|10 ,000', 'sav(?:ing|\.)|sb ']
+
+[[question]]
+id = "hdfc.interest"
+bank = "hdfc"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "hdfc.proof"
+bank = "hdfc"
+ask = "Who has to prove that I was careless?"
+expect = ['burden of prov|burden of proof|onus']
+
+[[question]]
+id = "hdfc.after"
+bank = "hdfc"
+ask = "If more money goes out after I have complained, who pays for it?"
+expect = ['after (?:the )?(?:reporting|notification|it is reported|being notified)|post (?:the )?(?:reporting|notification)|subsequent to (?:the )?(?:reporting|notification)']
+
+[[question]]
+id = "hdfc.savings"
+bank = "hdfc"
+ask = "What is the most I can lose on my savings account if I report a little late?"
+expect = ['10,000|10000|10 ,000', 'sav(?:ing|\.)|sb ']
+
+[[question]]
+id = "hdfc.breach"
+bank = "hdfc"
+ask = "What kinds of fraud does the bank count as a breach by someone else?"
+expect = ['third[- ]party breach', 'skimming|cloning|account takeover|application fraud|phishing|vishing|sim swap|hacking|malware']
+
+[[question]]
+id = "kotak.interest"
+bank = "kotak"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "kotak.after"
+bank = "kotak"
+ask = "If more money goes out after I have complained, who pays for it?"
+expect = ['after (?:the )?(?:reporting|notification|it is reported|being notified)|post (?:the )?(?:reporting|notification)|subsequent to (?:the )?(?:reporting|notification)']
+
+[[question]]
+id = "kotak.savings"
+bank = "kotak"
+ask = "What is the most I can lose on my savings account if I report a little late?"
+expect = ['10,000|10000|10 ,000', 'sav(?:ing|\.)|sb ']
+
+[[question]]
+id = "pnb.interest"
+bank = "pnb"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "pnb.proof"
+bank = "pnb"
+ask = "Who has to prove that I was careless?"
+expect = ['burden of prov|burden of proof|onus']
+
+[[question]]
+id = "pnb.after"
+bank = "pnb"
+ask = "If more money goes out after I have complained, who pays for it?"
+expect = ['after (?:the )?(?:reporting|notification|it is reported|being notified)|post (?:the )?(?:reporting|notification)|subsequent to (?:the )?(?:reporting|notification)']
+
+[[question]]
+id = "canara.interest"
+bank = "canara"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "canara.proof"
+bank = "canara"
+ask = "Who has to prove that I was careless?"
+expect = ['burden of prov|burden of proof|onus']
+
+[[question]]
+id = "canara.savings"
+bank = "canara"
+ask = "What is the most I can lose on my savings account if I report a little late?"
+expect = ['10,000|10000|10 ,000', 'sav(?:ing|\.)|sb ']
+
+[[question]]
+id = "union.interest"
+bank = "union"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "union.proof"
+bank = "union"
+ask = "Who has to prove that I was careless?"
+expect = ['burden of prov|burden of proof|onus']
+
+[[question]]
+id = "union.after"
+bank = "union"
+ask = "If more money goes out after I have complained, who pays for it?"
+expect = ['after (?:the )?(?:reporting|notification|it is reported|being notified)|post (?:the )?(?:reporting|notification)|subsequent to (?:the )?(?:reporting|notification)']
+
+[[question]]
+id = "union.savings"
+bank = "union"
+ask = "What is the most I can lose on my savings account if I report a little late?"
+expect = ['10,000|10000|10 ,000', 'sav(?:ing|\.)|sb ']
+
+[[question]]
+id = "union.breach"
+bank = "union"
+ask = "What kinds of fraud does the bank count as a breach by someone else?"
+expect = ['third[- ]party breach', 'skimming|cloning|account takeover|application fraud|phishing|vishing|sim swap|hacking|malware']
+
+[[question]]
+id = "idfcfirst.interest"
+bank = "idfcfirst"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "idfcfirst.after"
+bank = "idfcfirst"
+ask = "If more money goes out after I have complained, who pays for it?"
+expect = ['after (?:the )?(?:reporting|notification|it is reported|being notified)|post (?:the )?(?:reporting|notification)|subsequent to (?:the )?(?:reporting|notification)']
+
+[[question]]
+id = "idfcfirst.savings"
+bank = "idfcfirst"
+ask = "What is the most I can lose on my savings account if I report a little late?"
+expect = ['10,000|10000|10 ,000', 'sav(?:ing|\.)|sb ']
+
+[[question]]
+id = "indusind.interest"
+bank = "indusind"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "indusind.after"
+bank = "indusind"
+ask = "If more money goes out after I have complained, who pays for it?"
+expect = ['after (?:the )?(?:reporting|notification|it is reported|being notified)|post (?:the )?(?:reporting|notification)|subsequent to (?:the )?(?:reporting|notification)']
+
+[[question]]
+id = "indusind.savings"
+bank = "indusind"
+ask = "What is the most I can lose on my savings account if I report a little late?"
+expect = ['10,000|10000|10 ,000', 'sav(?:ing|\.)|sb ']
+
+[[question]]
+id = "federal.interest"
+bank = "federal"
+ask = "Will I lose interest on my money while the bank looks into it?"
+expect = ['loss of interest|burden of interest|value dated|value-dated']
+
+[[question]]
+id = "federal.proof"
+bank = "federal"
+ask = "Who has to prove that I was careless?"
+expect = ['burden of prov|burden of proof|onus']
+
+[[question]]
+id = "federal.after"
+bank = "federal"
+ask = "If more money goes out after I have complained, who pays for it?"
+expect = ['after (?:the )?(?:reporting|notification|it is reported|being notified)|post (?:the )?(?:reporting|notification)|subsequent to (?:the )?(?:reporting|notification)']
+
+[[question]]
+id = "federal.savings"
+bank = "federal"
+ask = "What is the most I can lose on my savings account if I report a little late?"
+expect = ['10,000|10000|10 ,000', 'sav(?:ing|\.)|sb ']
