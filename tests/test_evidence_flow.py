@@ -2,8 +2,9 @@
 
 import hashlib
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,6 +15,7 @@ from fraud_recovery.commands import HELP, OutboxCommands
 from fraud_recovery.evidence import Payment, Status
 from fraud_recovery.evidence_flow import FAKE_CREDIT, EvidenceCommands
 from fraud_recovery.ocr import Line
+from fraud_recovery.regime import IST
 from fraud_recovery.store import CaseStore
 
 TODAY = date(2027, 1, 4)
@@ -535,6 +537,122 @@ def test_the_outbox_commands_pass_evidence_commands_on(store, tmp_path):
     outbox("/sms")
     assert statuses(store, commands.case_id) == [Status.NOT_FRAUD]
     assert "/screenshot F" in HELP and "/review" in HELP
+
+
+# ------------------------------------------------------------------ /pack
+
+
+def confirmed(store, tmp_path, *texts: str):
+    """The victim pastes these messages and confirms each payment in them."""
+    commands, victim, case = app(store, tmp_path, *pasted(*texts), *["yes", "yes"] * len(texts))
+    commands.sms("")
+    commands.now = lambda: datetime(2027, 1, 4, 10, 0, tzinfo=IST)
+    victim.said.clear()
+    return commands, victim, case
+
+
+def test_pack_saves_the_pdf_and_tells_the_victim_what_to_do_with_it(store, tmp_path):
+    commands, victim, _ = confirmed(store, tmp_path, DEBIT_1, DEBIT_2)
+    assert commands.pack("") is None  # the agent hears nothing: it is all here
+    path = tmp_path / "evidence" / f"{commands.case_id}-evidence-pack.pdf"
+    assert path.read_bytes().startswith(b"%PDF-")
+    assert not list(path.parent.glob("*.part"))
+    assert f"Evidence pack saved: {path} (" in victim.text
+    assert "It has 2 payments and 2 messages from your bank." in victim.text
+    for advice in (
+        "Open it and check it before you send it.",
+        "attach it to your complaint to the bank, to the RBI Ombudsman, and to the police or "
+        "cybercrime.gov.in",
+        "Keep the original messages and screenshots on your phone, and don't delete them",
+        "type /pack again for a new one",
+    ):
+        assert advice in victim.text
+    assert "larger than" not in victim.text and "Note:" not in victim.text
+
+
+def test_pack_again_replaces_the_old_one(store, tmp_path):
+    commands, victim, _ = confirmed(store, tmp_path, DEBIT_1)
+    commands.pack("")
+    path = tmp_path / "evidence" / f"{commands.case_id}-evidence-pack.pdf"
+    first = path.read_bytes()
+    victim.answers += [*pasted(DEBIT_2), "yes", "yes"]
+    commands.sms("")
+    commands.pack("")
+    assert path.read_bytes() != first
+    assert "It has 2 payments" in victim.text
+    assert len(list(path.parent.iterdir())) == 1
+
+
+def test_pack_names_a_screenshot(store, tmp_path, shot):
+    commands, victim, _ = app(store, tmp_path, "yes", "yes", "yes", ocr=fake_ocr(*SCREEN))
+    commands.screenshot(str(shot))
+    commands.pack("")
+    assert "It has 1 payment and 1 screenshot." in victim.text
+
+
+def test_no_pack_without_confirmed_payments(store, tmp_path):
+    commands, victim, _ = app(store, tmp_path, *pasted(DEBIT_1), "no")
+    commands.sms("")
+    commands.pack("")
+    assert "No evidence pack made: there is no confirmed payment yet." in victim.text
+    assert not (tmp_path / "evidence").exists()
+
+
+def test_no_pack_that_disagrees_with_the_case(store, tmp_path):
+    known = {"transaction_date": date(2026, 12, 26), "gross_loss_inr": Decimal("100")}
+    commands, victim, _ = app(store, tmp_path, *pasted(DEBIT_1), "yes", "yes", "2", known=known)
+    commands.sms("")
+    commands.pack("")
+    assert "No evidence pack made: it would disagree with your case: the payments" in victim.text
+
+
+def test_pack_uses_the_payments_as_they_are_now(store, tmp_path):
+    commands, victim, case = confirmed(store, tmp_path, DEBIT_1)
+    case.payments.clear()  # as if the case in memory were behind the store
+    commands.pack("")
+    assert "It has 1 payment" in victim.text
+
+
+def test_a_pack_that_cant_be_saved_leaves_nothing_behind(store, tmp_path, monkeypatch):
+    commands, victim, _ = confirmed(store, tmp_path, DEBIT_1)
+
+    def locked(self, target):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(Path, "replace", locked)
+    commands.pack("")
+    assert "The evidence pack couldn't be saved at" in victim.text
+    assert "If it is open in another program, close it, then type /pack again." in victim.text
+    assert list((tmp_path / "evidence").iterdir()) == []
+
+
+def test_a_large_pack_and_the_packs_notes_are_told(store, tmp_path, monkeypatch, shot):
+    commands, victim, _ = app(store, tmp_path, "yes", "yes", "yes", ocr=fake_ocr(*SCREEN))
+    commands.screenshot(str(shot))
+    Path(commands.store.evidence(commands.case_id)[0].image_path).unlink()
+    monkeypatch.setattr("fraud_recovery.evidence_flow.MAX_ATTACHMENT", 10)
+    commands.pack("")
+    assert "It is larger than 1 KB, more than some complaint websites take" in victim.text
+    assert "Note: the app's copy of screenshot 1 is missing" in victim.text
+
+
+def test_pack_is_a_command_and_is_suggested(store, tmp_path):
+    commands, victim, case = app(store, tmp_path, *pasted(DEBIT_1), "yes", "yes")
+    commands.sms("")
+    assert "Type /pack to make your evidence pack" in victim.text
+    assert "/pack" in HELP
+    outbox = OutboxCommands(
+        store, commands.case_id, case, victim.ask, victim.say, more=commands.commands
+    )
+    outbox("/pack")
+    assert "Evidence pack saved" in victim.text
+    assert "make an evidence pack of them with /pack" in render_case_file(case)
+
+
+def test_pack_isnt_suggested_when_nothing_was_confirmed(store, tmp_path):
+    commands, victim, _ = app(store, tmp_path, *pasted(DEBIT_1), "no")
+    commands.sms("")
+    assert "/pack" not in victim.text
 
 
 # ------------------------------------------------------------------ the store

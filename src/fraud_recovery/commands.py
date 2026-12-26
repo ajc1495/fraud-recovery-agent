@@ -55,6 +55,7 @@ Commands (only the app sees these; the agent never does):
   /screenshot F  read a screenshot of a payment (F: its file), on this computer only
   /evidence      list what you added, and the payments found in it
   /review        check the payments found; /review p2 checks p2 again
+  /pack          make the evidence pack: a PDF of the payments you checked, for complaints
   /help          this list
   exit           stop (the case is saved)"""
 

@@ -1,4 +1,5 @@
-"""The victim adds their SMS and screenshots: /sms, /screenshot, /evidence and /review.
+"""The victim adds their SMS and screenshots: /sms, /screenshot, /evidence and /review; and
+/pack makes the evidence pack of the payments they confirmed (pack.py).
 
 No model takes part. Code reads the payments (evidence.py, ocr.py), and the victim decides about
 each one, in two steps: was it part of the fraud (or money given back from it), and is every
@@ -39,8 +40,9 @@ from fraud_recovery.evidence import (
     sms_messages,
     totals,
 )
-from fraud_recovery.ledger import letters_problems, too_many
+from fraud_recovery.ledger import for_pack, letters_problems, too_many
 from fraud_recovery.ocr import OCR, ImageRefused, blacked_out, load_image, rapid_ocr, read_screen
+from fraud_recovery.pack import MAX_ATTACHMENT, CantPack, build_pack, size_text
 from fraud_recovery.planner import format_inr
 from fraud_recovery.regime import IST
 from fraud_recovery.store import CaseStore
@@ -87,6 +89,7 @@ class EvidenceCommands:
         say: Callable[[str], None] = print,
         ocr: Callable[[], OCR] = rapid_ocr,
         evidence_dir: Path | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(IST),
     ) -> None:
         self.store = store
         self.case_id = case_id
@@ -99,11 +102,13 @@ class EvidenceCommands:
             base = Path(store.path).parent if on_disk else Path(tempfile.gettempdir())
             evidence_dir = base / "evidence"
         self.evidence_dir = evidence_dir
+        self.now = now
         self.commands: dict[str, Callable[[str], str | None]] = {
             "sms": self.sms,
             "screenshot": self.screenshot,
             "evidence": self.list_evidence,
             "review": self.review,
+            "pack": self.pack,
         }
 
     # ------------------------------------------------------------------ adding evidence
@@ -267,6 +272,53 @@ class EvidenceCommands:
                 self.say("No payment is waiting to be checked.")
         return self._review(picked)
 
+    # ------------------------------------------------------------------ the evidence pack
+
+    def pack(self, _: str) -> None:
+        self.case.payments[:] = self.store.payments(self.case_id)
+        try:
+            made = build_pack(self.case, self.store.evidence(self.case_id), self.now())
+        except CantPack as exc:
+            self.say(f"No evidence pack made: {exc}.")
+            return
+        path = self.evidence_dir / f"{self.case_id}-evidence-pack.pdf"
+        part = path.with_name(path.name + ".part")
+        try:  # written whole, then put in place: a failed write never leaves half a pack
+            self.evidence_dir.mkdir(parents=True, exist_ok=True)
+            part.write_bytes(made.pdf)
+            part.replace(path)
+        except OSError:
+            part.unlink(missing_ok=True)
+            self.say(
+                f"The evidence pack couldn't be saved at {path}. If it is open in another "
+                "program, close it, then type /pack again."
+            )
+            return
+        shown = [_count(made.payments, "payment")]
+        if made.messages:
+            shown.append(_count(made.messages, "message") + " from your bank")
+        if made.screenshots:
+            shown.append(_count(made.screenshots, "screenshot"))
+        self.say(
+            f"Evidence pack saved: {path} ({size_text(len(made.pdf))}). It has "
+            + _listed(shown)
+            + ".\n"
+            "Open it and check it before you send it. Then attach it to your complaint to the "
+            "bank, to the RBI Ombudsman, and to the police or cybercrime.gov.in when they ask "
+            "for documents.\n"
+            "Keep the original messages and screenshots on your phone, and don't delete them: "
+            "they are the record, and the pack is a copy.\n"
+            "If you add or check payments later, type /pack again for a new one."
+        )
+        if len(made.pdf) > MAX_ATTACHMENT:
+            self.say(
+                f"It is larger than {size_text(MAX_ATTACHMENT)}, more than some complaint "
+                "websites take for one file. If one refuses it, attach the screenshots from your "
+                "phone instead, a few at a time."
+            )
+        for note in made.notes:
+            self.say(f"Note: {note}.")
+
     # ------------------------------------------------------------------ deciding
 
     def _review(self, records: list[Recorded]) -> str | None:
@@ -303,7 +355,13 @@ class EvidenceCommands:
         elif count := too_many(self.case):
             self.say(
                 f"You have confirmed {count} payments, more than a letter can list, so your "
-                "letters leave the transactions for you to fill in."
+                "letters leave the transactions for you to fill in. Type /pack for a PDF that "
+                "lists them all, to attach to your complaints."
+            )
+        elif for_pack(self.case):
+            self.say(
+                "Type /pack to make your evidence pack: a PDF of these payments with your bank's "
+                "messages, to attach to your complaints."
             )
         return (
             "I added my bank's messages in the app and checked the payments in them. My case is "
@@ -490,6 +548,15 @@ def _found(payments: list[Payment]) -> str:
     ]
     which = "it" if len(payments) == 1 else "each one"
     return f"Found {' and '.join(found)}. Let's go through {which}."
+
+
+def _count(number: int, thing: str) -> str:
+    return f"{number} {thing}{'' if number == 1 else 's'}"
+
+
+def _listed(parts: list[str]) -> str:
+    """ "a", "a and b", "a, b and c"."""
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + f" and {parts[-1]}"
 
 
 def _index(payments: list[Recorded], payment_id: str) -> int:

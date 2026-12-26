@@ -49,6 +49,18 @@ def bank_complaint_of(case: Case) -> tuple[str, str]:
     return bank_complaint(case.letter_facts, for_letters(case))
 
 
+def exact_values(case: Case, found: Ledger | None) -> frozenset[str]:
+    """The values code writes word for word into a letter or the evidence pack, which the output
+    gate lets through whole (safety.check_account): the references and receivers of the confirmed
+    payments listed (a reference starting 91 then 6 to 9 has a phone number's shape; so has a UPI
+    ID made of a mobile number), and the bank's complaint number (a ticket number can have that
+    shape too). The model's own words get no such exception."""
+    values = set(found.values()) if found else set()
+    if number := case.letter_facts.get("bank_complaint_number"):
+        values.add(number)
+    return frozenset(values)
+
+
 def bank_complaint(known: Mapping[str, Any], found: Ledger | None = None) -> tuple[str, str]:
     """The subject and body of the written complaint to the victim's bank. `found`: the
     confirmed payments to list (ledger.for_letters), or None to leave [blanks]."""

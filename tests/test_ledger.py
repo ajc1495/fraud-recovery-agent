@@ -19,11 +19,17 @@ from fraud_recovery.ledger import (
     entry_line,
     fits_a_letter,
     for_letters,
+    for_pack,
     ledger,
     letters_problems,
     too_many,
 )
-from fraud_recovery.letters import bank_complaint_of, save_bank_complaint, transaction_lines
+from fraud_recovery.letters import (
+    CantDraft,
+    bank_complaint_of,
+    save_bank_complaint,
+    transaction_lines,
+)
 from fraud_recovery.outbox import DraftKind, blanks
 from fraud_recovery.safety import check_account, without_values
 from fraud_recovery.story import check_story
@@ -343,6 +349,24 @@ def test_the_exception_is_for_whole_exact_values_only():
     assert without_values("9162345678901", allowed) == "9162345678901"
 
 
+def test_a_complaint_number_shaped_like_a_phone_number_doesnt_stop_the_letters():
+    # Found by probing: a bank's ticket number can be 10 digits starting 6 to 9, and the
+    # Ombudsman complaint and the reply to the bank state it; both used to be refused.
+    numbered = case(bank_complaint_number="9123456780")
+    for kind in (OMBUDSMAN, DraftKind.REPLY_TO_BANK):
+        draft, _ = save_letter(numbered, kind, None)
+        assert "9123456780" in draft.body
+        assert check_account(draft.body) != []  # without the exception
+
+
+def test_the_exception_never_lets_a_secret_through():
+    # The complaint number is a fact the model can record: it is let past the contact check
+    # only. A "number" that is a code is still caught, in a letter and anywhere else.
+    assert check_account("complaint number OTP 482913", {"OTP 482913"}) != []
+    with pytest.raises(CantDraft, match="looks like a secret"):
+        save_letter(case(bank_complaint_number="OTP 482913"), OMBUDSMAN, None)
+
+
 def test_the_models_story_gets_no_exception_for_contacts():
     found = case(paid("p1", other_upi="9876543210@ybl"))
     story = "He told me to pay 9876543210@ybl to keep my account open, and I did it at once."
@@ -449,7 +473,10 @@ def test_too_many_payments_for_a_letter_leave_the_blanks_and_say_so():
     assert letters_problems(found) == []  # nothing to fix: they just don't fit
     body = bank_complaint_of(found)[1]
     assert "Transaction reference (UTR): [UTR, from your bank statement or app]" in body
-    assert "There are 21 of these payments, more than a letter can list" in render_case_file(found)
+    shown = render_case_file(found)
+    assert "There are 21 of these payments, more than a letter can list" in shown
+    assert "The evidence pack lists them all: the victim makes it with /pack." in shown
+    assert for_pack(found) is not None  # a pack has no such limit
     assert too_many(case(*many[:MAX_LISTED])) is None  # 20 fit
     assert for_letters(case(*many[:MAX_LISTED])) is not None
     assert too_many(case(paid("p1", "50000"))) is None  # a disagreement is not "too many"
@@ -477,9 +504,12 @@ def test_the_victim_hears_when_there_are_too_many_payments_to_list(tmp_path):
         answers = ["yes", "yes"] * len(messages)
         commands, victim, _ = app(store, tmp_path, *pasted(*messages), *answers)
         commands.sms("")
+        assert "You have confirmed 21 payments, more than a letter can list" in victim.text
+        assert "Type /pack for a PDF that lists them all" in victim.text
+        commands.pack("")  # and the pack does
+        assert "It has 21 payments and 21 messages from your bank." in victim.text
     finally:
         store.close()
-    assert "You have confirmed 21 payments, more than a letter can list" in victim.text
 
 
 # ------------------------------------------------------------------ found by mutation testing

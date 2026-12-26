@@ -362,12 +362,13 @@ def check_account(text: str, allowed: Iterable[str] = ()) -> list[str]:
     secret value. Unlike a reply, it may say how a code was given ("I read out the OTP"): that
     tells what the fraudster did; it doesn't ask anyone for a code.
 
-    `allowed`: exact values code put in a letter from the payments the victim confirmed (a bank
-    reference starting 91 then 6 to 9 has a phone number's shape; so has a UPI ID made of a
-    mobile number). Only each whole value is let through, never a part or a longer one."""
-    text = without_values(text, allowed)
+    `allowed`: exact values code put in a letter (letters.exact_values: a bank reference starting
+    91 then 6 to 9 has a phone number's shape; so has a UPI ID made of a mobile number). Only
+    each whole value is let through, never a part or a longer one, and only past the contact
+    check: the secret check reads the whole text."""
+    rest = without_values(text, allowed)
     for view in (plain_text, _spaced):
-        if problems := _unlisted_contacts(view(text)):
+        if problems := _unlisted_contacts(view(rest)):
             return problems + _secret_values(text)
     return _secret_values(text)
 

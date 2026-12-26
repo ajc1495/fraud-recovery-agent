@@ -19,7 +19,7 @@ from collections.abc import Callable
 from fraud_recovery.bank_letters import compensation_application, reply_to_bank
 from fraud_recovery.case import Case
 from fraud_recovery.ledger import for_letters
-from fraud_recovery.letters import CantDraft, bank_complaint_of
+from fraud_recovery.letters import CantDraft, bank_complaint_of, exact_values
 from fraud_recovery.ombudsman import CONTACT_ID, ombudsman_complaint
 from fraud_recovery.outbox import Draft, DraftKind, OutboxStatus, Proposal, propose
 from fraud_recovery.safety import check_account, plain_text
@@ -59,10 +59,9 @@ def save_letter(case: Case, kind: DraftKind, story: str | None) -> tuple[Proposa
         raise CantDraft(f"the story {'; and it '.join(problems)}")
     story = cleaned
     subject, body = write(case, kind, story)
-    # The confirmed payments' references and receivers are the only values let through (the gate
-    # would read some as phone numbers); the story above was checked with no exception.
-    found = for_letters(case)
-    allowed = found.values() if found else frozenset()
+    # The exact values code put in (the gate would read some as phone numbers) are the only ones
+    # let through; the story above was checked with no exception.
+    allowed = exact_values(case, for_letters(case))
     if problems := check_account(f"{subject}\n{body}", allowed):  # a bug in code, if ever
         raise CantDraft(f"the letter {'; and it '.join(problems)}")
     for draft in case.outbox:

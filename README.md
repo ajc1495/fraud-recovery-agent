@@ -97,6 +97,10 @@ runs on a scripted fake model.
   downloaded), and the copy kept has codes and card or account numbers blacked out. Nothing counts until the victim confirms
   each payment and its digits; the same payment twice counts once. Measured on 50 made-up messages in two sets: no amount,
   date, reference or kind read wrongly.
+- **Evidence pack** ([`pack.py`](src/fraud_recovery/pack.py)): `/pack` makes one PDF to attach to the complaints: the
+  payments the victim confirmed, each with its bank reference, the bank's message it was read from, and the blacked-out
+  screenshots with the SHA-256 fingerprint of each original file. It is made only when the payments agree with the case.
+  OTP messages, phone numbers and links that aren't official, full account numbers and names are left out.
 - **Safety gates** ([`safety.py`](src/fraud_recovery/safety.py)): OTPs, PINs, CVVs, passwords and card numbers are removed
   from the victim's message before it is saved, logged or shown to the model, and the victim is told not to share them.
   Every reply is checked before the victim sees it: a phone number, link or email that isn't on the verified list, or a
@@ -210,6 +214,7 @@ To add your bank's messages about the payments (made-up ones, here):
 ```
 /sms           paste the SMS, then type done     /evidence     what you added, and each payment found
 /screenshot F  read a screenshot (F: its file)   /review       check the payments found
+/pack          make the evidence pack (a PDF of the payments you checked, for your complaints)
 ```
 
 Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about

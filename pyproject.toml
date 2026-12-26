@@ -25,6 +25,11 @@ dependencies = [
   # with OpenCV. Capped below 4: ocr.py names the model files of 3.x. Pillow opens the images.
   "rapidocr>=3.10,<4",
   "pillow>=10.1",
+  # The evidence pack (pack.py): a PDF, drawn as plain text (no markup) with the DejaVu Sans
+  # font that comes with the code, for the ₹ sign. fonttools reads which characters the font
+  # has. Capped below 3, the next major version.
+  "fpdf2>=2.9,<3",
+  "fonttools>=4.34",
 ]
 
 [project.scripts]
