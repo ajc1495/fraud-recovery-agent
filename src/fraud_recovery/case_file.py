@@ -21,6 +21,7 @@ from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import CaseFacts, MoneyLeft, format_day, rules_cover
 from fraud_recovery.drafting import stale
 from fraud_recovery.evidence import Status
+from fraud_recovery.ledger import letters_problems, too_many
 from fraud_recovery.outbox import OutboxStatus
 from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions, urgent_actions
 from fraud_recovery.regime import Regime, crosses_rule_change
@@ -186,6 +187,21 @@ def _payment_lines(case: Case) -> list[str]:
         if payment.reference is not None:
             line += f", bank reference {payment.reference}"
         lines.append(line)
+    if counted and (problems := letters_problems(case)):
+        lines.append(
+            "These payments are NOT in the letters, because they disagree with the case's facts: "
+            + "; ".join(problems)
+            + ". The letters leave the transactions as [blanks] until this is fixed: ask the "
+            "victim which is right (a wrong fact is saved again; a wrong payment is checked "
+            "again with /review and its id)."
+        )
+    elif counted and (count := too_many(case)):
+        lines.append(
+            f"There are {count} of these payments, more than a letter can list: the letters "
+            "leave the transactions as [blanks] for the victim to fill in."
+        )
+    elif counted:
+        lines.append("The letters list these payments, with their bank references.")
     if waiting := sum(r.status is Status.FOUND for r in case.payments):
         lines.append(
             f"Payments read from the victim's messages that they haven't checked yet: {waiting}. "

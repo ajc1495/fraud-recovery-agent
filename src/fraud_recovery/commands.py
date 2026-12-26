@@ -26,10 +26,10 @@ from fraud_recovery.confirm import (
     apply_answer,
     follow_up,
     needs_answer,
+    says_the_same,
 )
 from fraud_recovery.deadlines import MoneyLeft, format_day
 from fraud_recovery.drafting import stale
-from fraud_recovery.letters import bank_complaint
 from fraud_recovery.ombudsman import FORM_QUESTIONS
 from fraud_recovery.outbox import (
     DraftKind,
@@ -164,7 +164,7 @@ class HowCheck:
             if (
                 draft.kind is DraftKind.BANK_COMPLAINT
                 and draft.status is OutboxStatus.APPROVED
-                and (draft.subject, draft.body) != bank_complaint(self.case.letter_facts)
+                and not says_the_same(self.case, draft)
             ):
                 self.say(
                     f"  [the letter you approved earlier ({draft.id}) doesn't have this: ask for "

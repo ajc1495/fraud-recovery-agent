@@ -11,7 +11,8 @@ So the story is checked before it goes into a letter, and refused with the reaso
 - it is too short or too long, or is a whole letter (code writes the rest);
 - it has a contact that isn't on the official list, asks for a secret, or contains one;
 - it has a number the case file doesn't have (a [blank] is fine): amounts, dates and times are
-  facts, and facts come from the case file;
+  facts, and facts come from the case file, or from the payments the victim confirmed when the
+  letter lists them (ledger.py);
 - it says who made the payment, or whether a code was given, in a way the victim hasn't
   confirmed in the app (confirm.py: an unconfirmed reading allows no such claim);
 - it says the fraud was reported somewhere, and the case file has no date for that, or that a
@@ -27,6 +28,7 @@ from decimal import Decimal
 from fraud_recovery import claims
 from fraud_recovery.case import Case
 from fraud_recovery.deadlines import MoneyLeft, format_day
+from fraud_recovery.ledger import clock, for_letters
 from fraud_recovery.outbox import without_blanks
 from fraud_recovery.planner import format_inr
 from fraud_recovery.safety import check_account, has_letter, plain_text
@@ -76,7 +78,8 @@ def check_story(story: str, case: Case) -> list[str]:
 
 
 def allowed_numbers(case: Case) -> set[float]:
-    """The numbers a story may use: those of the facts a letter may state, and today's date."""
+    """The numbers a story may use: those of the facts a letter may state, of the confirmed
+    payments the letter lists (amount, day, time, reference), and today's date."""
     told = ["1930", format_day(case.today)]
     for value in case.letter_facts.values():
         match value:
@@ -86,6 +89,13 @@ def allowed_numbers(case: Case) -> set[float]:
                 told.append(format_inr(value))  # as the letter shows it
             case str():  # the complaint number
                 told.append(value)
+    if found := for_letters(case):
+        for entry in (*found.taken, *found.back):
+            told += [format_inr(entry.amount), format_day(entry.on)]
+            if entry.payment.at is not None:
+                told.append(clock(entry.payment.at))
+            if entry.payment.reference is not None:
+                told.append(entry.payment.reference)
     facts = case.facts
     if facts is not None and facts.recovered_inr:
         told.append(format_inr(facts.net_loss_inr))

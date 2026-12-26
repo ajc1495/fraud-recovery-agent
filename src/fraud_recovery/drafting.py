@@ -18,7 +18,8 @@ from collections.abc import Callable
 
 from fraud_recovery.bank_letters import compensation_application, reply_to_bank
 from fraud_recovery.case import Case
-from fraud_recovery.letters import CantDraft, bank_complaint
+from fraud_recovery.ledger import for_letters
+from fraud_recovery.letters import CantDraft, bank_complaint_of
 from fraud_recovery.ombudsman import CONTACT_ID, ombudsman_complaint
 from fraud_recovery.outbox import Draft, DraftKind, OutboxStatus, Proposal, propose
 from fraud_recovery.safety import check_account, plain_text
@@ -40,7 +41,7 @@ TOOL = {DraftKind.BANK_COMPLAINT: "draft_bank_complaint"} | dict.fromkeys(WRITER
 def write(case: Case, kind: DraftKind, story: str | None = None) -> tuple[str, str]:
     """The subject and body of a letter of this kind for the case as it is now."""
     if kind is DraftKind.BANK_COMPLAINT:
-        return bank_complaint(case.letter_facts)
+        return bank_complaint_of(case)
     return WRITERS[kind](case, story)
 
 
@@ -58,7 +59,11 @@ def save_letter(case: Case, kind: DraftKind, story: str | None) -> tuple[Proposa
         raise CantDraft(f"the story {'; and it '.join(problems)}")
     story = cleaned
     subject, body = write(case, kind, story)
-    if problems := check_account(f"{subject}\n{body}"):  # a bug in code, if it ever happens
+    # The confirmed payments' references and receivers are the only values let through (the gate
+    # would read some as phone numbers); the story above was checked with no exception.
+    found = for_letters(case)
+    allowed = found.values() if found else frozenset()
+    if problems := check_account(f"{subject}\n{body}", allowed):  # a bug in code, if ever
         raise CantDraft(f"the letter {'; and it '.join(problems)}")
     for draft in case.outbox:
         waiting = draft.kind is kind and draft.status is OutboxStatus.PROPOSED

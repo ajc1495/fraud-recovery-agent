@@ -32,7 +32,7 @@ cost of a false alarm is a rewritten reply, the cost of a miss is a victim's mon
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -357,14 +357,32 @@ def check_draft(subject: str, body: str) -> list[str]:
     return check_reply(text) + _secret_values(text)
 
 
-def check_account(text: str) -> list[str]:
+def check_account(text: str, allowed: Iterable[str] = ()) -> list[str]:
     """For the victim's own account of what happened, in a letter: no unlisted contact and no
     secret value. Unlike a reply, it may say how a code was given ("I read out the OTP"): that
-    tells what the fraudster did; it doesn't ask anyone for a code."""
+    tells what the fraudster did; it doesn't ask anyone for a code.
+
+    `allowed`: exact values code put in a letter from the payments the victim confirmed (a bank
+    reference starting 91 then 6 to 9 has a phone number's shape; so has a UPI ID made of a
+    mobile number). Only each whole value is let through, never a part or a longer one."""
+    text = without_values(text, allowed)
     for view in (plain_text, _spaced):
         if problems := _unlisted_contacts(view(text)):
             return problems + _secret_values(text)
     return _secret_values(text)
+
+
+CHECKED_MARK = "(checked)"
+
+
+def without_values(text: str, values: Iterable[str]) -> str:
+    """The text with each whole occurrence of these exact values replaced by CHECKED_MARK. A
+    value inside a longer one ("9876543210@ybl" in "19876543210@ybl", or in
+    "9876543210@ybl.in") stays, so the gate still sees it."""
+    for value in sorted({v for v in values if v}, key=len, reverse=True):
+        pattern = rf"(?<![\w@.\-]){re.escape(value)}(?![\w@\-]|\.\w)"
+        text = re.sub(pattern, CHECKED_MARK, text)
+    return text
 
 
 def _secret_values(text: str) -> list[str]:

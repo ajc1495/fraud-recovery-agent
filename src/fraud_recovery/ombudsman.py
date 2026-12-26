@@ -34,8 +34,10 @@ from fraud_recovery.deadlines import (
     ombudsman_deadline,
     rules_cover,
 )
+from fraud_recovery.ledger import for_letters
 from fraud_recovery.letters import (
     CantDraft,
+    account_text,
     fraud_summary,
     how_sentence,
     newer_rules_request,
@@ -68,6 +70,7 @@ def ombudsman_complaint(case: Case, story: str | None) -> tuple[str, str]:
     """The subject and body of the complaint form. Raises CantDraft when it can't go in now."""
     facts = _when_allowed(case)
     known = case.letter_facts
+    found = for_letters(case)
     credit_card = bool(known.get("credit_card"))
     number = known.get("bank_complaint_number") or "[the complaint number the bank gave you]"
     replied = facts.bank_replied_on
@@ -86,13 +89,13 @@ def ombudsman_complaint(case: Case, story: str | None) -> tuple[str, str]:
         f"Complaint or acknowledgement number given by the bank: {number}",
         "Branch: [branch name and address, with PIN code]",
     ]
-    account = "[last 4 digits of your card]" if credit_card else "[your account number]"
+    account = account_text(known, found)
     details = [
         "a) Do you have an account with the bank? Yes",
         f"b) Account or card: {account}",
         f"c) Date of my complaint to the bank: {format_day(facts.reported_to_bank_on)} "
         "(a copy is attached)",
-        "d) Transaction details:\n" + "\n".join(transaction_lines(known, account=False)),
+        "d) Transaction details:\n" + "\n".join(transaction_lines(known, False, found)),
         f"e) Did you receive a reply from the bank? {reply}",
         "f) (i) Is the same matter pending or decided in a court, tribunal, arbitration or any "
         "other judicial or quasi-judicial forum? No\n"
