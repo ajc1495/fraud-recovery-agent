@@ -12,8 +12,8 @@ Design choices:
 - Model calls are logged as they happen, outside that transaction: a turn that fails half-way
   has still used tokens, and failures are what we most need to see.
 - Messages are stored as JSON in our provider-neutral format, so a case can continue on another
-  model. Facts are stored one row per fact, with where they came from (for now always the victim;
-  later also facts extracted from documents, which the victim must confirm).
+  model. Facts are stored one row per fact, with where they came from: the victim's words, or
+  payments read from their SMS and screenshots that they confirmed ('evidence').
 - The schema version lives in SQLite's `PRAGMA user_version`, so later versions can migrate.
 """
 
@@ -32,6 +32,7 @@ from pydantic import TypeAdapter
 from fraud_recovery.agent import TurnResult
 from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.confirm import FACT, Answer
+from fraud_recovery.evidence import Payment, Recorded, Status
 from fraud_recovery.llm import Message
 from fraud_recovery.llm_log import LLMCall
 from fraud_recovery.outbox import OutboxError, OutboxStatus, Proposal, check_transition
@@ -116,8 +117,36 @@ _V4 = """
 ALTER TABLE actions ADD COLUMN story TEXT
 """
 
+# Version 5 adds the victim's evidence: SMS and screenshots, masked, and the payments read from
+# them, each with what the victim decided (evidence.py, evidence_flow.py). `sha256` is of the masked
+# text, or of the screenshot file: a hash of text with an OTP in it could be reversed by trying
+# every code.
+_V5 = """
+CREATE TABLE evidence (
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    text TEXT NOT NULL,
+    image_path TEXT,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (case_id, id)
+);
+CREATE TABLE payments (
+    case_id TEXT NOT NULL REFERENCES cases(id),
+    id TEXT NOT NULL,
+    evidence_id TEXT NOT NULL,
+    data_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    same_as TEXT,
+    decided_at TEXT,
+    PRIMARY KEY (case_id, id),
+    FOREIGN KEY (case_id, evidence_id) REFERENCES evidence(case_id, id)
+)
+"""
+
 # Each entry upgrades the database by one version. Never edit one that has shipped: add a new one.
-MIGRATIONS = (_V1, _V2, _V3, _V4)
+MIGRATIONS = (_V1, _V2, _V3, _V4, _V5)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 _MESSAGES: TypeAdapter[Message] = TypeAdapter(Message)
@@ -134,6 +163,18 @@ class CaseSummary:
     updated_at: str
     facts: int
     messages: int
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """An SMS paste or a screenshot, as kept: masked text, and the blacked-out copy's path."""
+
+    id: str
+    kind: str  # "sms" or "screenshot"
+    sha256: str
+    text: str
+    image_path: str | None
+    added_at: str
 
 
 @dataclass(frozen=True)
@@ -237,6 +278,7 @@ class CaseStore:
             known=known,
             outbox=self.outbox(case_id),
             answers=_facts_from_json(given),
+            payments=self.payments(case_id),
         )
         return case, history
 
@@ -318,7 +360,9 @@ class CaseStore:
             self._outbox_events(case_id, added, superseded)
             self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
 
-    def _save_facts(self, case_id: str, case: Case, now: str) -> tuple[list[str], list[str]]:
+    def _save_facts(
+        self, case_id: str, case: Case, now: str, source: str = "victim"
+    ) -> tuple[list[str], list[str]]:
         """Bring the stored facts in line with the case: the names saved and forgotten."""
         old = {
             row["name"]: row["value_json"]
@@ -333,11 +377,12 @@ class CaseStore:
             self._db.execute(
                 """
                 INSERT INTO facts (case_id, name, value_json, source, recorded_at)
-                VALUES (?, ?, ?, 'victim', ?)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT (case_id, name) DO UPDATE
-                SET value_json = excluded.value_json, recorded_at = excluded.recorded_at
+                SET value_json = excluded.value_json, source = excluded.source,
+                    recorded_at = excluded.recorded_at
                 """,
-                (case_id, name, new[name], now),
+                (case_id, name, new[name], source, now),
             )
         for name in forgotten:
             self._db.execute("DELETE FROM facts WHERE case_id = ? AND name = ?", (case_id, name))
@@ -447,6 +492,122 @@ class CaseStore:
             self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
         return proposal.model_copy(update={"status": new})
 
+    # ------------------------------------------------------------------ evidence
+
+    def add_evidence(
+        self,
+        case_id: str,
+        kind: str,
+        sha256: str,
+        text: str,
+        payments: list[Payment],
+        image_path: str | None = None,
+        statuses: list[Status] | None = None,
+    ) -> tuple[Evidence, list[Recorded]]:
+        """Keep an SMS paste or a screenshot and the payments read from it, all at once. Each
+        payment starts as `statuses` says (by default: found, so the victim decides)."""
+        self._require(case_id)
+        if kind not in ("sms", "screenshot"):
+            raise ValueError(f"unknown kind of evidence: {kind}")
+        if statuses is None:
+            statuses = [Status.FOUND] * len(payments)
+        if len(statuses) != len(payments):
+            raise ValueError("one status for each payment")
+        now = self._now()
+        with self._transaction():
+            evidence = Evidence(
+                f"e{self._count(case_id, 'evidence') + 1}", kind, sha256, text, image_path, now
+            )
+            self._db.execute(
+                "INSERT INTO evidence (case_id, id, kind, sha256, text, image_path, added_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (case_id, evidence.id, kind, sha256, text, image_path, now),
+            )
+            first = self._count(case_id, "payments") + 1
+            recorded = [
+                Recorded(f"p{n}", evidence.id, payment, status)
+                for n, (payment, status) in enumerate(zip(payments, statuses, strict=True), first)
+            ]
+            for record in recorded:
+                self._db.execute(
+                    "INSERT INTO payments (case_id, id, evidence_id, data_json, status)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (
+                        case_id,
+                        record.id,
+                        evidence.id,
+                        record.payment.model_dump_json(),
+                        record.status,
+                    ),
+                )
+            self._event(
+                case_id,
+                "evidence_added",
+                {"id": evidence.id, "kind": kind, "payments": [r.id for r in recorded]},
+            )
+            self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
+        return evidence, recorded
+
+    def evidence(self, case_id: str) -> list[Evidence]:
+        rows = self._db.execute(
+            "SELECT id, kind, sha256, text, image_path, added_at FROM evidence"
+            " WHERE case_id = ? ORDER BY rowid",
+            (case_id,),
+        ).fetchall()
+        return [Evidence(**dict(row)) for row in rows]
+
+    def payments(self, case_id: str) -> list[Recorded]:
+        rows = self._db.execute(
+            "SELECT id, evidence_id, data_json, status, same_as FROM payments"
+            " WHERE case_id = ? ORDER BY rowid",
+            (case_id,),
+        ).fetchall()
+        return [
+            Recorded(
+                row["id"],
+                row["evidence_id"],
+                Payment.model_validate_json(row["data_json"]),
+                Status(row["status"]),
+                row["same_as"],
+            )
+            for row in rows
+        ]
+
+    def decide_payment(
+        self, case_id: str, payment_id: str, status: Status, same_as: str | None = None
+    ) -> Recorded:
+        """What the victim said about one payment. Its data never changes: only its status."""
+        self._require(case_id)
+        if (status is Status.SAME) != (same_as is not None):
+            raise ValueError("a payment is the same as another exactly when it names which one")
+        now = self._now()
+        with self._transaction():
+            changed = self._db.execute(
+                "UPDATE payments SET status = ?, same_as = ?, decided_at = ?"
+                " WHERE case_id = ? AND id = ?",
+                (status, same_as, now, case_id, payment_id),
+            ).rowcount
+            if changed != 1:
+                raise KeyError(f"there is no payment {payment_id!r} in this case")
+            self._event(
+                case_id, "payment_decided", {"id": payment_id, "status": status, "same_as": same_as}
+            )
+            self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
+        return next(r for r in self.payments(case_id) if r.id == payment_id)
+
+    def save_evidence_facts(self, case_id: str, case: Case) -> list[str]:
+        """Save facts the victim took from the payments they confirmed: the names saved."""
+        self._require(case_id)
+        now = self._now()
+        with self._transaction():
+            saved, forgotten = self._save_facts(case_id, case, now, source="evidence")
+            if saved:
+                self._event(case_id, "facts_saved", {"names": saved, "source": "evidence"})
+            if forgotten:
+                self._event(case_id, "facts_forgotten", {"names": forgotten, "source": "evidence"})
+            self._db.execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now, case_id))
+        return saved
+
     # ------------------------------------------------------------------ timeline and costs
 
     def events(self, case_id: str) -> list[Event]:
@@ -486,6 +647,11 @@ class CaseStore:
         return [LLMCall(**dict(row)) for row in rows]
 
     # ------------------------------------------------------------------ helpers
+
+    def _count(self, case_id: str, table: str) -> int:
+        """The rows a case has in a table (`table` is one of ours, never from input)."""
+        query = f"SELECT COUNT(*) FROM {table} WHERE case_id = ?"  # noqa: S608
+        return self._db.execute(query, (case_id,)).fetchone()[0]
 
     def _require(self, case_id: str) -> None:
         row = self._db.execute("SELECT 1 FROM cases WHERE id = ?", (case_id,)).fetchone()

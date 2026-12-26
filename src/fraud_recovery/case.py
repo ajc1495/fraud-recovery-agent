@@ -20,6 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from fraud_recovery.deadlines import BankOutcome, CaseFacts, ComplaintNumber, MoneyLeft, Rupees
+from fraud_recovery.evidence import Recorded
 from fraud_recovery.outbox import Proposal
 from fraud_recovery.regime import Regime, regime_for
 
@@ -130,6 +131,8 @@ class Case:
     outbox: list[Proposal] = field(default_factory=list)  # drafts for the victim to approve
     # What the victim answered in the app itself, by fact name. None: they aren't sure.
     answers: dict[str, Any] = field(default_factory=dict)
+    # Payments read from the victim's SMS and screenshots, with what they decided about each.
+    payments: list[Recorded] = field(default_factory=list)
 
     @property
     def facts(self) -> CaseFacts | None:

@@ -20,6 +20,11 @@ dependencies = [
   "fastembed>=0.10,<0.11",
   "numpy>=1.26",
   "py-rust-stemmers>=0.1",
+  # Reading the victim's screenshots on this machine (ocr.py): RapidOCR runs PaddleOCR's models
+  # with onnxruntime, and ships them inside the package, so nothing is downloaded. About 160 MB
+  # with OpenCV. Capped below 4: ocr.py names the model files of 3.x. Pillow opens the images.
+  "rapidocr>=3.10,<4",
+  "pillow>=10.1",
 ]
 
 [project.scripts]

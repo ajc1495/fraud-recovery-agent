@@ -20,6 +20,7 @@ from fraud_recovery.confirm import FACT
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import CaseFacts, MoneyLeft, format_day, rules_cover
 from fraud_recovery.drafting import stale
+from fraud_recovery.evidence import Status
 from fraud_recovery.outbox import OutboxStatus
 from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions, urgent_actions
 from fraud_recovery.regime import Regime, crosses_rule_change
@@ -65,6 +66,7 @@ def render_case_file(case: Case) -> str:
             label += "; payments from 1 Jan 2027 on fall under the RBI 2026 rules instead"
         lines.append(f"Rules that apply: {label}.")
     lines += _coverage_lines(case)
+    lines += _payment_lines(case)
     lines += _outbox_lines(case)
 
     facts = case.facts
@@ -160,6 +162,36 @@ _TELL_ONCE = (
     "Tell the victim this once, kindly, as likely rather than certain, in your first reply after "
     "learning it, so they aren't counting on a refund."
 )
+
+
+def _payment_lines(case: Case) -> list[str]:
+    """The payments the victim confirmed from their own SMS and screenshots. Only values code
+    read and the victim checked: amount, day, rail, the bank's reference. Not the other side's UPI
+    ID: it often holds a phone number, which the reply check would refuse to show."""
+    lines = []
+    counted = [r for r in case.payments if r.status in (Status.FRAUD, Status.BACK)]
+    if counted:
+        lines.append(
+            "Payments the victim checked in the app, from their own SMS and screenshots (the "
+            "facts above already include them where the victim chose so):"
+        )
+    for record in counted:
+        payment = record.payment
+        if payment.amount is None or payment.on is None:  # pragma: no cover (never counted)
+            continue
+        what = "taken by the fraud" if record.status is Status.FRAUD else "given back"
+        line = f"- {record.id}: {format_inr(payment.amount)} {what} on {format_day(payment.on)}"
+        if payment.rail is not None:
+            line += f", by {payment.rail}"
+        if payment.reference is not None:
+            line += f", bank reference {payment.reference}"
+        lines.append(line)
+    if waiting := sum(r.status is Status.FOUND for r in case.payments):
+        lines.append(
+            f"Payments read from the victim's messages that they haven't checked yet: {waiting}. "
+            "They count only once checked; the victim types /review to do it."
+        )
+    return lines
 
 
 _DRAFT_STATUS = {

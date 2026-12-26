@@ -217,13 +217,15 @@ def test_an_old_database_is_migrated_and_keeps_its_cases(tmp_path):
     run_turn(store, case_id, [asks(call("c1", "record_facts", **STORY)), says("ok")], "hi")
     store.close()
     with sqlite3.connect(path) as db:  # back to version 1: before the outbox existed
+        db.execute("DROP TABLE payments")
+        db.execute("DROP TABLE evidence")
         db.execute("DROP TABLE actions")
         db.execute("DROP TABLE answers")
         db.execute("PRAGMA user_version = 1")
     store = CaseStore(path)
     case, history = store.load(case_id, TODAY)
     assert (len(case.known), len(history), case.outbox) == (3, 4, [])
-    assert store._db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 5
     run_turn(store, case_id, [asks(drafts()), says("Here is a draft.")], "draft it")
     assert len(store.outbox(case_id)) == 1
     store.close()
@@ -258,6 +260,8 @@ def test_a_version_3_database_gets_the_story_column(tmp_path):
     run_turn(store, case_id, [asks(drafts()), says("Here.")], "hi")
     store.close()
     with sqlite3.connect(path) as db:  # back to version 3: drafts had no story
+        db.execute("DROP TABLE payments")
+        db.execute("DROP TABLE evidence")
         db.execute("ALTER TABLE actions DROP COLUMN story")
         db.execute("PRAGMA user_version = 3")
     store = CaseStore(path)
@@ -445,6 +449,8 @@ def test_a_version_2_database_gets_the_answers_table(tmp_path):
     case_id = with_reading(store, drafts())
     store.close()
     with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE payments")
+        db.execute("DROP TABLE evidence")
         db.execute("DROP TABLE answers")
         db.execute("ALTER TABLE actions DROP COLUMN story")
         db.execute("PRAGMA user_version = 2")
