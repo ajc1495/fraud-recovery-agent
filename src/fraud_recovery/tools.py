@@ -7,9 +7,9 @@ Schema is what the LLM sees, so the field descriptions are instructions too.
 that doesn't fit) comes back as a readable error result, because the model can usually fix its
 own mistake if it's told what the mistake was. A crash would end the conversation instead.
 
-These tools read or record case facts, call the deterministic M1 code, and draft letters into
-the outbox. There is deliberately no tool that approves or sends anything: the victim approves
-each draft in the app (see outbox.py).
+These tools read or record case facts, call the deterministic M1 code, and have code write
+letters into the outbox (drafting.py). There is deliberately no tool that approves or sends
+anything: the victim approves each draft in the app (see outbox.py).
 """
 
 import json
@@ -17,7 +17,7 @@ import logging
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic_core import to_jsonable_python
@@ -27,12 +27,12 @@ from fraud_recovery.case_file import rules_label
 from fraud_recovery.confirm import needs_answer
 from fraud_recovery.contacts import Contact, load_contact_book
 from fraud_recovery.deadlines import CaseFacts, compensation_eligibility, is_older_rules_case
-from fraud_recovery.letters import bank_complaint_requests, save_bank_complaint
+from fraud_recovery.drafting import save_letter
+from fraud_recovery.letters import CantDraft, bank_complaint_requests, save_bank_complaint
 from fraud_recovery.llm import ToolCall, ToolResult, ToolSpec
-from fraud_recovery.outbox import OutboxError, ProposeArgs, blanks, propose
+from fraud_recovery.outbox import DraftKind, blanks
 from fraud_recovery.planner import Action, format_inr, plan_actions
 from fraud_recovery.rules import load_rule_book
-from fraud_recovery.safety import check_draft
 
 log = logging.getLogger(__name__)
 
@@ -184,28 +184,59 @@ def record_facts(case: Case, args: FactsUpdate) -> dict[str, object]:
     return out | {"still_needed": case.missing(), "rules": rules_label(case.regime)}
 
 
-def propose_action(case: Case, args: ProposeArgs) -> dict[str, object]:
-    # The victim sends this under their own name: no unlisted contact, no request for a secret
-    # and no secret value in it (safety.py).
-    if problems := check_draft(args.subject, args.body):
-        raise ToolError(
-            f"Nothing was drafted: the draft {'; and it '.join(problems)}. Use only contacts from "
-            "the case file, and a [blank] for anything the victim must fill in."
-        )
+class DraftLetterArgs(BaseModel):
+    """A letter the app writes from the case file, for the victim to approve and send."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal[
+        DraftKind.OMBUDSMAN_COMPLAINT,
+        DraftKind.REPLY_TO_BANK,
+        DraftKind.COMPENSATION_APPLICATION,
+    ] = Field(description="Which letter")
+    story: str | None = Field(
+        default=None,
+        max_length=2000,
+        description=(
+            "Optional: what happened, in the victim's own words (I, me, my), in 1 to 5 sentences: "
+            "how the fraud was done, or for a reply to the bank, why they disagree with it. Only "
+            "what the victim told you, with no numbers except saved dates and amounts. Leave out "
+            "who made the payment and any code: the letter says those from the case file. The "
+            "app checks it and refuses it with the reasons if it says something the case file "
+            "doesn't. Left out, the waiting draft's story is kept."
+        ),
+    )
+
+
+def draft_letter(case: Case, args: DraftLetterArgs) -> dict[str, object]:
+    story = args.story
+    if story is None:  # drafting again after new facts: keep what the victim said
+        waiting = [d for d in case.outbox if d.kind is args.kind and d.status == "proposed"]
+        story = waiting[-1].story if waiting else None
     try:
-        proposal, superseded = propose(case.outbox, args)
-    except OutboxError as exc:
+        draft, superseded = save_letter(case, args.kind, story)
+    except CantDraft as exc:
         raise ToolError(f"Nothing was drafted: {exc}.") from None
-    out: dict[str, object] = {
-        "id": proposal.id,
-        "status": proposal.status,
-        "to": proposal.to_address,
-    }
+    out: dict[str, object] = {"id": draft.id, "status": draft.status, "to": draft.to_address}
     if superseded:
         out["replaces"] = superseded
+    out["blanks"] = blanks(f"{draft.subject}\n{draft.body}")
+    if needs_answer(case):
+        out["not_in_it_yet"] = (
+            "how the money left. Right after your reply the app asks the victim to confirm it. "
+            "Don't ask them about it; draft the letter again once it is confirmed."
+        )
+    if args.kind is DraftKind.OMBUDSMAN_COMPLAINT:
+        out["form"] = (
+            "It is on RBI's complaint form. Before the victim approves it, the app asks them two "
+            "questions only they can answer: whether the matter is with a court or forum, and "
+            "whether they already complained to the Ombudsman."
+        )
     out["next"] = (
-        "The app shows the victim this draft to approve. Tell them in a sentence or two what it "
-        "says and that they can ask for changes. You can't send it or approve it for them."
+        "The app shows the victim this letter to approve. It was written from the case file, "
+        "so it says only what was saved. Tell them in a sentence what it is, don't type it into "
+        "the chat, and say they fill in the blanks in their email app. If a fact is missing or "
+        "wrong, save it with record_facts and call draft_letter again."
     )
     return out
 
@@ -456,14 +487,15 @@ def default_tools() -> list[Tool]:
             draft_bank_complaint,
         ),
         Tool(
-            "propose_action",
-            "Draft another message the victim must send: the compensation application, the "
-            "Ombudsman complaint or a reply to the bank (for the complaint to the bank, use "
-            "draft_bank_complaint). It only saves a draft: you can't send or approve anything. The "
-            "victim reads it, approves this exact text, and sends it from their own email. A new "
-            "draft of the same kind replaces a pending one.",
-            ProposeArgs,
-            propose_action,
+            "draft_letter",
+            "Write a later letter for the victim: the complaint to the RBI Ombudsman (on RBI's "
+            "form), a reply to the bank's decision, or the compensation application. The app "
+            "writes it from the case file; you may add the victim's story. It refuses a letter "
+            "that can't be sent yet (too early, too late, a fact missing) and says why: tell the "
+            "victim. For the first complaint to the bank, use draft_bank_complaint. The victim "
+            "approves and sends it; you can't.",
+            DraftLetterArgs,
+            draft_letter,
         ),
     ]
 

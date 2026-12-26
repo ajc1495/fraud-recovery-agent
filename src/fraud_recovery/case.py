@@ -156,6 +156,14 @@ class Case:
             if name not in CONFIRM_FIRST or self.confirmed(name)
         }
 
+    @property
+    def letter_case_facts(self) -> CaseFacts | None:
+        """Like `facts`, but with only what a letter may state. Letters decide with these too:
+        an unconfirmed reading of how the money left must not open a step early."""
+        if self.missing():
+            return None
+        return CaseFacts.model_validate(self.letter_facts)
+
     def answer(self, name: str, value: Any) -> None:
         """The victim's own answer in the app, which wins over what was saved. None: not sure."""
         if name not in CONFIRM_FIRST:

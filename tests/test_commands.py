@@ -16,16 +16,28 @@ from fraud_recovery.store import CaseStore
 from fraud_recovery.tools import default_registry
 
 TODAY = date(2027, 1, 4)
-BODY = "I was defrauded of Rs 40,000 on 3 Jan 2027. Please reverse the debit within 10 days."
+# The bank rejected the claim today, so every later letter can be written.
+REPLIED = {
+    "transaction_date": "2027-01-03",
+    "gross_loss_inr": 40000,
+    "reported_to_bank_on": "2027-01-03",
+    "bank_replied_on": "2027-01-04",
+    "bank_outcome": "rejected",
+}
 
 
-def draft_call(kind="reply_to_bank", to=None) -> AssistantMessage:
-    arguments = {"kind": kind, "subject": "Unauthorised debit", "body": BODY}
-    if to:
-        arguments["to_contact_id"] = to
+def draft_call(kind="reply_to_bank") -> AssistantMessage:
+    """The model saves the bank's reply and has code write a letter."""
     return AssistantMessage(
-        tool_calls=(ToolCall(id="d1", name="propose_action", arguments=arguments),)
+        tool_calls=(
+            ToolCall(id="f1", name="record_facts", arguments=REPLIED),
+            ToolCall(id="d1", name="draft_letter", arguments={"kind": kind}),
+        )
     )
+
+
+def body(store, case_id) -> str:
+    return store.outbox(case_id)[0].body
 
 
 class Victim:
@@ -58,11 +70,11 @@ def store(tmp_path):
     store.close()
 
 
-def with_draft(store, kind="reply_to_bank", to=None) -> tuple[str, str]:
+def with_draft(store, kind="reply_to_bank") -> tuple[str, str]:
     """A saved case whose last turn drafted one message. Returns the case id and the draft id."""
     case_id = store.create_case()
     case, history = store.load(case_id, TODAY)
-    llm = FakeLLM([draft_call(kind, to), AssistantMessage(text="Here is a draft.")])
+    llm = FakeLLM([draft_call(kind), AssistantMessage(text="Here is a draft.")])
     result = asyncio.run(Agent(llm, default_registry()).run_turn(case, history, "draft it"))
     store.save_turn(case_id, case, result)
     return case_id, case.outbox[0].id
@@ -72,7 +84,7 @@ def test_approving_shows_the_full_text_then_needs_a_yes(store):
     case_id, draft_id = with_draft(store)
     victim = Victim(store, case_id, "yes")
     victim.commands(f"/approve {draft_id}")
-    assert BODY in victim.text  # the exact text was shown before the question
+    assert body(store, case_id) in victim.text  # the exact text was shown before the question
     assert "To: your bank (use the complaint address on its official website or app)" in victim.text
     assert "Approved. The app doesn't send anything" in victim.text
     assert f"/sent {draft_id}" in victim.text
@@ -91,18 +103,89 @@ def test_anything_but_yes_leaves_the_draft_waiting(store, answer):
 
 
 def test_an_approved_draft_opens_in_the_email_app_and_can_be_marked_sent(store):
-    case_id, draft_id = with_draft(store, "ombudsman_complaint", "rbi_crpc_email")
+    case_id, draft_id = with_draft(store)
     victim = Victim(store, case_id, "yes")
     victim.commands(f"/open {draft_id}")
     assert victim.opened == []  # not approved yet
     assert f"Not done: draft {draft_id} is proposed" in victim.text
-    victim.commands(f"/approve {draft_id}")
-    assert "Send it to crpc@rbi.org.in." in victim.text
+    # A short text, so the link can carry all of it (approved in the store: code didn't write it).
+    short = store.outbox(case_id)[0].model_copy(update={"body": "Please reverse the ₹40,000."})
+    store._db.execute(
+        "UPDATE actions SET body = ?, content_sha256 = ?", (short.body, short.content_hash)
+    )
+    store.decide(case_id, draft_id, OutboxStatus.APPROVED, approved_hash=short.content_hash)
     victim.commands(f"/open {draft_id}")
     [link] = victim.opened
-    assert link.startswith("mailto:crpc@rbi.org.in?subject=Unauthorised%20debit&body=I%20was")
+    assert link.startswith("mailto:?subject=Reply%20to%20your%20decision") and "body=Please" in link
+    assert victim.said[-1] == "Opened your email app. Check the text before you send it."
     victim.commands(f"/sent {draft_id}")
     assert store.outbox(case_id)[0].status is OutboxStatus.SENT
+
+
+def test_a_long_letter_opens_with_its_text_saved_to_a_file(store, tmp_path):
+    case_id, draft_id = with_draft(store, "ombudsman_complaint")
+    victim = Victim(store, case_id, "no", "no", "yes")
+    victim.commands(f"/approve {draft_id}")
+    assert (
+        f"Send it to crpc@rbi.org.in. /open {draft_id} opens your email app with the address and "
+        "subject; the text is too long to go with them, so the app saves it for you to copy in. "
+        f"After sending, type /sent {draft_id}."
+    ) in victim.said
+    victim.commands(f"/open {draft_id}")
+    [link] = victim.opened
+    assert link.startswith("mailto:crpc@rbi.org.in?subject=Complaint%20to%20the%20RBI%20Ombudsman")
+    assert "body=" not in link  # cut short by the email app, it would lose the end of the form
+    path = tmp_path / "letters" / f"{case_id}-{draft_id}.txt"  # next to the database
+    assert f"from this file: {path}" in victim.said[-1]
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("To: crpc@rbi.org.in\nSubject: Complaint to the RBI Ombudsman")
+    assert body(store, case_id) in text
+
+
+def test_the_ombudsman_form_questions_come_before_the_approval(store):
+    case_id, draft_id = with_draft(store, "ombudsman_complaint")
+    victim = Victim(store, case_id, "no", "no", "no")
+    victim.commands(f"/approve {draft_id}")
+    assert "Two questions from RBI's complaint form, which only you can answer." in victim.text
+    assert "(A police complaint or FIR doesn't count.)" in victim.text
+    assert "Have you already complained to the RBI Ombudsman about this?" in victim.text
+    assert victim.said[-1] == "Not approved. Tell the agent what to change, or /approve it later."
+
+
+@pytest.mark.parametrize("answers", [("yes",), ("no", "haan")])
+def test_a_yes_to_a_form_question_rejects_the_ombudsman_complaint(store, answers):
+    case_id, draft_id = with_draft(store, "ombudsman_complaint")
+    victim = Victim(store, case_id, *answers, "yes")
+    message = victim.commands(f"/approve {draft_id}")
+    assert "the Ombudsman can't take this complaint, so I didn't approve it" in victim.text
+    assert body(store, case_id) not in victim.text
+    assert store.outbox(case_id)[0].status is OutboxStatus.REJECTED
+    assert message.startswith("I told the app that ")
+    assert message.endswith("so it didn't approve the Ombudsman complaint. What can I do now?")
+    if len(answers) == 2:
+        assert "I have already complained to the RBI Ombudsman about it" in message
+
+
+def test_another_answer_to_a_form_question_leaves_the_draft_waiting(store):
+    case_id, draft_id = with_draft(store, "ombudsman_complaint")
+    victim = Victim(store, case_id, "what is a tribunal?")
+    assert victim.commands(f"/approve {draft_id}") == "what is a tribunal?"
+    assert (
+        victim.said[-1] == "Not approved: answer yes or no first. You can /approve it again later."
+    )
+    assert store.outbox(case_id)[0].status is OutboxStatus.PROPOSED
+
+
+def test_a_draft_the_facts_have_moved_on_from_cant_be_approved(store):
+    case_id, draft_id = with_draft(store)
+    victim = Victim(store, case_id, "yes")
+    victim.case.record({"gross_loss_inr": 45000})  # saved by a later turn
+    victim.commands(f"/approve {draft_id}")
+    assert victim.said[-1] == (
+        f"Not approved: draft {draft_id} was written before your case changed, so it may be "
+        "wrong now. Ask the agent to write it again."
+    )
+    assert store.outbox(case_id)[0].status is OutboxStatus.PROPOSED
 
 
 def test_a_rejected_draft_cant_be_approved_later(store):
@@ -112,7 +195,7 @@ def test_a_rejected_draft_cant_be_approved_later(store):
     assert "Tell the agent what to change" in victim.text
     victim.commands(f"/approve {draft_id}")
     assert "Not done: a rejected draft can't become approved." in victim.text
-    assert BODY not in victim.text  # refused before showing the text and asking
+    assert body(store, case_id) not in victim.text  # refused before showing it and asking
     assert store.outbox(case_id)[0].status is OutboxStatus.REJECTED
 
 
@@ -121,9 +204,9 @@ def test_listing_showing_and_mistakes(store):
     victim = Victim(store, case_id)
     victim.commands("/outbox")
     assert f"{draft_id}  waiting for you" in victim.said[0]
-    assert "reply to your bank: Unauthorised debit" in victim.said[0]
+    assert "reply to your bank: Reply to your decision on my complaint" in victim.said[0]
     victim.commands(f"/show {draft_id.upper()}")
-    assert BODY in victim.text
+    assert body(store, case_id) in victim.text
     victim.commands("/show")
     assert victim.said[-1] == "Not done: give the draft's id, as /outbox lists it."
     victim.commands("/show zzzzzz")
@@ -199,7 +282,7 @@ def test_blanks_are_listed_for_the_victim_to_fill_in():
     assert draft_lines(draft)[-1] == (
         "Fill these in your email app before sending: [date], [your name], [account number], [1]"
     )
-    assert not blanks(BODY)
+    assert not blanks("No blanks here, and [] isn't one.")
 
 
 def test_the_approve_question_asks_the_victim_to_check_every_sentence(store):
@@ -335,16 +418,26 @@ def test_nothing_is_approved_while_the_reading_is_open(store):
     victim = Victim(store, case_id, "what is this?", "yes")
     assert victim.commands(f"/approve {draft_id}") == "what is this?"
     assert victim.said[-1] == "Not approved: your answer to that comes first."
-    assert BODY not in victim.text
+    assert body(store, case_id) not in victim.text
     assert store.outbox(case_id)[0].status is OutboxStatus.PROPOSED
 
 
-def test_a_confirmed_reading_goes_on_to_the_approval(store):
+def test_a_confirmed_reading_rewrites_the_waiting_letter(store):
     case_id = with_reading(store, draft_call())
     draft_id = store.outbox(case_id)[0].id
+    assert "under threat" not in body(store, case_id)  # not confirmed yet: not in it
     victim = Victim(store, case_id, "yes", "yes")
     assert victim.commands(f"/approve {draft_id}") is None
-    assert store.outbox(case_id)[0].status is OutboxStatus.APPROVED
+    assert (
+        victim.said[-1] == f"Draft {draft_id} no longer fits your answer. Read the new one first."
+    )
+    old, new = store.outbox(case_id)
+    assert (old.status, new.status) == (OutboxStatus.SUPERSEDED, OutboxStatus.PROPOSED)
+    assert f"  [new draft {new.id}: reply to your bank." in "\n".join(victim.said)
+    assert "Your other waiting letters are updated with this too." in victim.said
+    assert "I made this payment myself, under threat from a third party." in new.body
+    victim.commands(f"/approve {new.id}")
+    assert store.outbox(case_id)[-1].status is OutboxStatus.APPROVED
 
 
 def test_a_letter_rewritten_by_the_answer_must_be_read_first(store):

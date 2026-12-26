@@ -10,8 +10,10 @@ saved it, and the victim's answer has the last word:
 
 - no letter written by code says how the money left until the victim has confirmed it;
 - nothing can be approved while the question is open (commands.py);
-- when the victim corrects it, messages the model drafted on the wrong reading are withdrawn, and
-  the agent is told, so it can correct its advice.
+- when the victim confirms it, code rewrites the waiting letters to say it;
+- when the victim corrects it, the other letters waiting are withdrawn, and the agent is told, so
+  it can correct its advice and draft them again: a story written on the wrong reading may still
+  describe it, in words no pattern catches.
 
 If the model saved nothing, finding out stays its job. The app asks, without a suggestion, only
 when the victim is about to approve the bank letter. "I'm not sure" is a valid answer: the letter
@@ -22,7 +24,8 @@ from dataclasses import dataclass
 
 from fraud_recovery.case import Case
 from fraud_recovery.deadlines import MoneyLeft
-from fraud_recovery.letters import bank_complaint, save_bank_complaint
+from fraud_recovery.drafting import save_letter, stale
+from fraud_recovery.letters import CantDraft, bank_complaint, save_bank_complaint
 from fraud_recovery.outbox import DraftKind, OutboxStatus, Proposal
 
 FACT = "how_money_left"
@@ -52,6 +55,7 @@ class Answer:
     answer: MoneyLeft | None  # None: not sure
     letter: Proposal | None = None  # the bank complaint, written again with the answer
     withdrawn: tuple[str, ...] = ()  # drafts that may say it wrongly
+    rewritten: tuple[str, ...] = ()  # the other letters, written again with the answer
 
     @property
     def changed(self) -> bool:
@@ -82,13 +86,20 @@ def apply_answer(case: Case, answer: MoneyLeft | None) -> Answer:
     suggested: MoneyLeft | None = case.known.get(FACT)
     case.answer(FACT, answer)
     letter = None if letter_is_current(case) else save_bank_complaint(case)[0]
-    withdrawn = []
-    if suggested is not None and answer != suggested:
-        for i, draft in enumerate(case.outbox):
-            if draft.kind is not DraftKind.BANK_COMPLAINT and draft.status is OutboxStatus.PROPOSED:
-                case.outbox[i] = draft.model_copy(update={"status": OutboxStatus.SUPERSEDED})
-                withdrawn.append(draft.id)
-    return Answer(suggested, answer, letter, tuple(withdrawn))
+    withdrawn, rewritten = [], []
+    corrected = suggested is not None and answer != suggested
+    for i, draft in enumerate(list(case.outbox)):
+        if draft.kind is DraftKind.BANK_COMPLAINT or draft.status is not OutboxStatus.PROPOSED:
+            continue
+        if corrected:
+            case.outbox[i] = draft.model_copy(update={"status": OutboxStatus.SUPERSEDED})
+            withdrawn.append(draft.id)
+        elif stale(case, draft):
+            try:
+                rewritten.append(save_letter(case, draft.kind, draft.story)[0].id)
+            except CantDraft:  # left as it is: the case file marks it out of date
+                pass
+    return Answer(suggested, answer, letter, tuple(withdrawn), tuple(rewritten))
 
 
 def follow_up(answer: Answer) -> str | None:

@@ -241,8 +241,8 @@ def _retry_note(problems: Sequence[str]) -> str:
         "[From the system, not the victim] Your last reply was not shown to the victim, because "
         f"it {'; and it '.join(problems)}. Write it again without that: give only contacts from "
         "the case file or get_official_contacts, never ask for an OTP, PIN, CVV, password or "
-        "full card number, and never type a letter: draft_bank_complaint and propose_action "
-        "save it, and the app shows it to the victim to approve."
+        "full card number, and never type a letter: draft_bank_complaint and draft_letter "
+        "write it, and the app shows it to the victim to approve."
     )
 
 

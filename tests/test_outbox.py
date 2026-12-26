@@ -12,7 +12,6 @@ from fraud_recovery.outbox import (
     OutboxError,
     OutboxStatus,
     Proposal,
-    ProposeArgs,
     check_transition,
     mailto_link,
     propose,
@@ -102,17 +101,22 @@ def test_statuses_move_only_along_the_state_machine():
         assert TRANSITIONS[end] == frozenset()
 
 
-def test_the_model_facing_arguments_are_checked():
+def test_a_draft_is_checked_before_it_is_proposed():
     with pytest.raises(ValidationError):
-        ProposeArgs(kind="reply_to_bank", subject="Hi", body=BODY)  # subject too short
+        Draft(kind="reply_to_bank", subject="Hi", body=BODY)  # subject too short
     with pytest.raises(ValidationError):
-        ProposeArgs(kind="reply_to_bank", subject="Refund", body="Too short.")
+        Draft(kind="reply_to_bank", subject="Refund", body="Too short.")
     with pytest.raises(ValidationError):
-        ProposeArgs(kind="send_money", subject="Refund", body=BODY)
+        Draft(kind="send_money", subject="Refund", body=BODY)
     with pytest.raises(ValidationError):  # no fields beyond the schema, such as a status
-        ProposeArgs(kind="reply_to_bank", subject="Refund", body=BODY, status="approved")
-    with pytest.raises(ValidationError):  # code writes the bank complaint: draft_bank_complaint
-        ProposeArgs(kind="bank_complaint", subject="Refund", body=BODY)
+        Draft(kind="reply_to_bank", subject="Refund", body=BODY, status="approved")
+
+
+def test_a_draft_keeps_its_story_outside_the_hash():
+    draft, _ = propose([], Draft(kind="reply_to_bank", subject="Refund", body=BODY, story="I x."))
+    assert draft.story == "I x."
+    # The story is part of the body already; the victim approves the body, not the story.
+    assert draft.content_hash == draft.model_copy(update={"story": None}).content_hash
 
 
 def test_the_mailto_link_carries_the_exact_text():
@@ -129,3 +133,9 @@ def test_the_mailto_link_carries_the_exact_text():
 def test_a_bank_draft_link_leaves_the_recipient_empty():
     draft, _ = propose([], args())
     assert mailto_link(draft).startswith("mailto:?subject=")
+
+
+def test_a_link_can_leave_the_text_out():
+    draft, _ = propose([], args(kind=DraftKind.OMBUDSMAN_COMPLAINT, to="rbi_crpc_email"))
+    link = mailto_link(draft, with_body=False)
+    assert link == "mailto:crpc@rbi.org.in?subject=Unauthorised%20UPI%20debit"

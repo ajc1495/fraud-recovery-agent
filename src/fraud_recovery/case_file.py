@@ -19,8 +19,8 @@ from fraud_recovery.case import CONFIRM_FIRST, Case
 from fraud_recovery.confirm import FACT
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import CaseFacts, MoneyLeft, format_day, rules_cover
-from fraud_recovery.letters import bank_complaint
-from fraud_recovery.outbox import DraftKind, OutboxStatus
+from fraud_recovery.drafting import stale
+from fraud_recovery.outbox import OutboxStatus
 from fraud_recovery.planner import Action, ActionStatus, format_inr, plan_actions, urgent_actions
 from fraud_recovery.regime import Regime, crosses_rule_change
 from fraud_recovery.rules import load_rule_book
@@ -180,12 +180,8 @@ def _outbox_lines(case: Case) -> list[str]:
         line = (
             f"- {draft.id} [{_DRAFT_STATUS[draft.status]}] {draft.kind}, to {to}: {draft.subject}"
         )
-        if (
-            draft.kind is DraftKind.BANK_COMPLAINT
-            and draft.status is OutboxStatus.PROPOSED
-            and (draft.subject, draft.body) != bank_complaint(case.letter_facts)
-        ):
-            line += " (OUT OF DATE: the facts changed; draft it again with draft_bank_complaint)"
+        if draft.status is OutboxStatus.PROPOSED and (why := stale(case, draft)):
+            line += f" (OUT OF DATE: {why})"
         lines.append(line)
     return lines
 

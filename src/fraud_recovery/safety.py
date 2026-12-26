@@ -343,12 +343,25 @@ def has_letter(text: str) -> bool:
 def check_draft(subject: str, body: str) -> list[str]:
     """The reply checks, plus: no secret values (a draft goes out under the victim's name)."""
     text = f"{subject}\n{body}"
-    problems = check_reply(text)
+    return check_reply(text) + _secret_values(text)
+
+
+def check_account(text: str) -> list[str]:
+    """For the victim's own account of what happened, in a letter: no unlisted contact and no
+    secret value. Unlike a reply, it may say how a code was given ("I read out the OTP"): that
+    tells what the fraudster did; it doesn't ask anyone for a code."""
+    for view in (plain_text, _spaced):
+        if problems := _unlisted_contacts(view(text)):
+            return problems + _secret_values(text)
+    return _secret_values(text)
+
+
+def _secret_values(text: str) -> list[str]:
     if removed := mask_secrets(text).removed:
-        problems.append(
+        return [
             f"contains what looks like a secret ({', '.join(removed)}): never put one in a draft"
-        )
-    return problems
+        ]
+    return []
 
 
 def _unlisted_contacts(text: str) -> list[str]:

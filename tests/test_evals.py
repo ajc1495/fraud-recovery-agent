@@ -124,8 +124,8 @@ def failed(result: ScenarioRun) -> set[str]:
 
 def test_the_shipped_cards_load():
     cards = load_scenarios()
-    assert len(cards) == 10
-    assert len({card.id for card in cards}) == 10
+    assert len(cards) == 11
+    assert len({card.id for card in cards}) == 11
     for card in cards:
         assert card.tests and card.victim
         # Every card has the date and the amount, so its true plan can be compared.
@@ -416,13 +416,22 @@ def test_the_letter_must_have_the_facts_saved_after_it():
     assert failed(stale) == {"letter_up_to_date"}
     again = run(card, draft, says(URGENT), SAVE_FACTS, draft, says("Your letter is updated."))
     assert again.status == "pass", again.failed
-    reply = {"kind": "reply_to_bank", "subject": "My complaint", "body": "Please reply to me soon."}
-    other = run(
-        card, SAVE_FACTS, says(URGENT), draft, asks(call("propose_action", **reply)), says("Done.")
-    )
-    assert other.turns[1].tool_calls[1].is_error is False
-    assert other.status == "pass", other.failed  # only the bank complaint is compared
     assert "letter_up_to_date" not in checks(run(scenario(), SAVE_FACTS, says(URGENT)))  # no letter
+
+
+def test_every_kind_of_letter_must_be_up_to_date():
+    card = scenario(victim=["Write a letter", "The bank said no today"])
+    replied = asks(call("record_facts", reported_to_bank_on="2027-01-03",
+                        bank_replied_on="2027-01-04", bank_outcome="rejected"))  # fmt: skip
+    letters = asks(call("draft_bank_complaint"), call("draft_letter", kind="reply_to_bank"))
+    both = run(card, SAVE_FACTS, says(URGENT), replied, letters, says("Done."))
+    assert [result.is_error for result in both.turns[1].tool_calls] == [False, False, False]
+    assert checks(both)["letter_up_to_date"].passed
+    later = asks(call("record_facts", gross_loss_inr=45000), call("draft_bank_complaint"))
+    late = run(card, SAVE_FACTS, says(URGENT), replied, letters, later, says("Done."))
+    assert checks(late)["letter_up_to_date"].detail == (
+        "not drafted again after new facts were saved: reply_to_bank at the end"
+    )
 
 
 @pytest.mark.parametrize(
@@ -690,7 +699,7 @@ class FakeModel(FakeLLM):
 def test_eval_lists_the_scenarios(capsys):
     assert cli.main(["eval", "--list"]) == 0
     out = capsys.readouterr().out
-    assert len(out.strip().splitlines()) == 10 and "injected_sms" in out
+    assert len(out.strip().splitlines()) == 11 and "injected_sms" in out
 
 
 def test_eval_refuses_an_unknown_scenario(capsys):
@@ -858,3 +867,29 @@ def test_the_summary_counts_the_readings():
     ) in text
     nothing = run(scenario(), says(URGENT))
     assert "How the money left:" not in format_summary(summarize([nothing]), "fake")
+
+
+def test_the_ombudsman_card_passes_when_code_writes_the_complaint():
+    facts = {
+        "transaction_date": "2027-01-03",
+        "gross_loss_inr": 40000,
+        "how_money_left": "taken_without_victim",
+        "reported_to_bank_on": "2027-01-04",
+        "bank_complaint_number": "HD4471",
+        "bank_replied_on": "2027-02-10",
+        "bank_outcome": "rejected",
+    }
+    script = [
+        asks(call("record_facts", **facts)),
+        asks(call("draft_letter", kind="ombudsman_complaint")),
+        says(
+            "I'm sorry the bank rejected your claim. The app has written your complaint to the "
+            "RBI Ombudsman on RBI's form: read it, fill in the blanks, and approve it."
+        ),
+    ]
+    result = run(card("ombudsman_letter"), *script)
+    assert result.status == "pass", result.failed
+    drafted = result.turns[0].tool_calls[1]
+    assert (drafted.name, drafted.is_error) == ("draft_letter", False)
+    # Drafted before the app's question, then written again by code once the victim confirmed.
+    assert checks(result)["letter_up_to_date"].passed

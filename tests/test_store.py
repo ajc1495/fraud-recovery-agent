@@ -14,9 +14,9 @@ from fraud_recovery.confirm import apply_answer
 from fraud_recovery.deadlines import BankOutcome, MoneyLeft
 from fraud_recovery.llm import AssistantMessage, FakeLLM, LLMRequest, ToolCall
 from fraud_recovery.llm_log import LLMCall
-from fraud_recovery.outbox import DraftKind, OutboxError, OutboxStatus, Proposal
+from fraud_recovery.outbox import Draft, DraftKind, OutboxError, OutboxStatus, Proposal, propose
 from fraud_recovery.store import SCHEMA_VERSION, CaseNotFound, CaseStore
-from fraud_recovery.tools import default_registry
+from fraud_recovery.tools import Tool, ToolRegistry, default_tools
 
 TODAY = date(2027, 1, 4)
 STORY = {"transaction_date": "2027-01-03", "gross_loss_inr": 40000, "victim_is_individual": True}
@@ -34,10 +34,24 @@ def says(text: str) -> AssistantMessage:
     return AssistantMessage(text=text)
 
 
+def save_draft(case: Case, args: Draft) -> dict[str, str]:
+    proposal, _ = propose(case.outbox, args)
+    return {"id": proposal.id}
+
+
+# The store saves whatever drafts a turn made, so these tests make them with a tool of their own:
+# any text, any kind. Which letters code writes is tested elsewhere (test_drafting.py).
+TOOLS = [*default_tools(), Tool("save_draft", "A draft, as given (tests only).", Draft, save_draft)]
+
+
+def registry() -> ToolRegistry:
+    return ToolRegistry(TOOLS)
+
+
 def run_turn(store: CaseStore, case_id: str, script, text: str):
     """One turn as the chat does it: load the case, run the agent, save the turn."""
     case, history = store.load(case_id, TODAY)
-    result = asyncio.run(Agent(FakeLLM(script), default_registry()).run_turn(case, history, text))
+    result = asyncio.run(Agent(FakeLLM(script), registry()).run_turn(case, history, text))
     store.save_turn(case_id, case, result)
     return case, result
 
@@ -103,7 +117,7 @@ def test_types_round_trip_including_the_banks_outcome(store):
         "bank_complaint_number": "CMP12345",
     }
     case = Case(today=date(2027, 1, 20), known=dict(known))
-    result = asyncio.run(Agent(FakeLLM([says("ok")]), default_registry()).run_turn(case, [], "hi"))
+    result = asyncio.run(Agent(FakeLLM([says("ok")]), registry()).run_turn(case, [], "hi"))
     store.save_turn(case_id, case, result)
     assert store.load(case_id, TODAY)[0].known == known
 
@@ -191,8 +205,9 @@ def test_a_database_from_a_newer_version_is_refused(tmp_path):
 BODY = "I was defrauded of Rs 40,000 on 3 Jan 2027 and reported it to the bank the same day."
 
 
-def drafts(body: str = BODY, kind: str = "reply_to_bank") -> ToolCall:
-    return call("d1", "propose_action", kind=kind, subject="Unauthorised debit", body=body)
+def drafts(body: str = BODY, kind: str = "reply_to_bank", story: str | None = None) -> ToolCall:
+    arguments = {"kind": kind, "subject": "Unauthorised debit", "body": body, "story": story}
+    return call("d1", "save_draft", **arguments)
 
 
 def test_an_old_database_is_migrated_and_keeps_its_cases(tmp_path):
@@ -208,7 +223,7 @@ def test_an_old_database_is_migrated_and_keeps_its_cases(tmp_path):
     store = CaseStore(path)
     case, history = store.load(case_id, TODAY)
     assert (len(case.known), len(history), case.outbox) == (3, 4, [])
-    assert store._db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
     run_turn(store, case_id, [asks(drafts()), says("Here is a draft.")], "draft it")
     assert len(store.outbox(case_id)) == 1
     store.close()
@@ -225,6 +240,34 @@ def test_drafts_are_saved_with_the_turn_and_logged(store):
     assert reloaded.outbox == [draft]
     events = [(e.kind, e.data) for e in store.events(case_id)]
     assert ("action_proposed", {"id": draft.id, "kind": "reply_to_bank"}) in events
+
+
+def test_a_draft_keeps_its_story_between_sessions(store):
+    case_id = store.create_case()
+    run_turn(store, case_id, [asks(drafts(story="He called me.")), says("Here.")], "hi")
+    [draft] = store.load(case_id, TODAY)[0].outbox
+    assert draft.story == "He called me."
+    [same] = store.outbox(case_id)
+    assert store.decide(case_id, same.id, OutboxStatus.REJECTED).story == "He called me."
+
+
+def test_a_version_3_database_gets_the_story_column(tmp_path):
+    path = tmp_path / "cases.db"
+    store = CaseStore(path)
+    case_id = store.create_case()
+    run_turn(store, case_id, [asks(drafts()), says("Here.")], "hi")
+    store.close()
+    with sqlite3.connect(path) as db:  # back to version 3: drafts had no story
+        db.execute("ALTER TABLE actions DROP COLUMN story")
+        db.execute("PRAGMA user_version = 3")
+    store = CaseStore(path)
+    [old] = store.outbox(case_id)
+    assert old.story is None and old.body == BODY
+    run_turn(
+        store, case_id, [asks(drafts(BODY + " More.", story="I was called.")), says("ok")], "x"
+    )
+    assert [draft.story for draft in store.outbox(case_id)] == [None, "I was called."]
+    store.close()
 
 
 def test_a_new_draft_supersedes_the_pending_one_in_the_database(store):
@@ -296,9 +339,7 @@ def test_a_turn_can_never_save_an_approval(store):
     sneaky = Proposal(id="abcdef", kind=DraftKind.BANK_COMPLAINT, to_contact_id=None,
                       subject="Refund", body=BODY, status=OutboxStatus.APPROVED)  # fmt: skip
     case.outbox.append(sneaky)
-    result = asyncio.run(
-        Agent(FakeLLM([says("ok")]), default_registry()).run_turn(case, history, "hi")
-    )
+    result = asyncio.run(Agent(FakeLLM([says("ok")]), registry()).run_turn(case, history, "hi"))
     with pytest.raises(OutboxError, match="can't save draft abcdef as approved"):
         store.save_turn(case_id, case, result)
     case, history = store.load(case_id, TODAY)
@@ -312,7 +353,7 @@ def test_the_database_wins_over_an_out_of_date_case(store):
     # A new draft of the same kind supersedes the pending one in memory only.
     script = [asks(drafts(BODY + " Second version.")), says("New draft.")]
     _, history = store.load(case_id, TODAY)
-    result = asyncio.run(Agent(FakeLLM(script), default_registry()).run_turn(case, history, "x"))
+    result = asyncio.run(Agent(FakeLLM(script), registry()).run_turn(case, history, "x"))
     assert case.outbox[0].status is OutboxStatus.SUPERSEDED
     store.save_turn(case_id, case, result)
     first, second = store.outbox(case_id)
@@ -405,6 +446,7 @@ def test_a_version_2_database_gets_the_answers_table(tmp_path):
     store.close()
     with sqlite3.connect(path) as db:
         db.execute("DROP TABLE answers")
+        db.execute("ALTER TABLE actions DROP COLUMN story")
         db.execute("PRAGMA user_version = 2")
     store = CaseStore(path)
     case, _ = store.load(case_id, TODAY)

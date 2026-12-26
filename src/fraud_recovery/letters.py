@@ -36,37 +36,81 @@ from fraud_recovery.regime import Regime, crosses_rule_change, regime_for
 from fraud_recovery.rules import load_rule_book
 
 
+class CantDraft(ValueError):
+    """A letter can't be written now; the message says why, in words the model can pass on."""
+
+
 def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
     """The subject and body of the written complaint to the victim's bank."""
+    reported = reported_text(known)
+    intro, requests = _opening(known)
+    paragraphs = [
+        "To: [your bank's name]",
+        "Dear Sir or Madam,",
+        intro,
+        "\n".join(transaction_lines(known)),
+        *([reported] if reported else []),
+        "Please:\n" + numbered(requests),
+        SIGNATURE,
+    ]
+    return f"Complaint: {fraud_summary(known)}", "\n\n".join(paragraphs)
+
+
+SIGNATURE = "Yours faithfully,\n[your name]\n[your registered mobile number]"
+
+
+def numbered(items: list[str]) -> str:
+    return "\n".join(f"{i}. {text}" for i, text in enumerate(items, start=1))
+
+
+def fraud_summary(known: Mapping[str, Any]) -> str:
+    """The fraud in a few words, for a subject line: "fraudulent transaction of ₹40,000 on
+    3 Jan 2027", or without the amount and date while they aren't known."""
+    when: date | None = known.get("transaction_date")
+    amount: Decimal | None = known.get("gross_loss_inr")
+    if _several(known):
+        if when and amount:
+            return f"fraudulent transactions totalling {format_inr(amount)}, {_days(known)}"
+        return "fraudulent transactions on my account"
+    if when and amount:
+        return f"fraudulent transaction of {format_inr(amount)} on {format_day(when)}"
+    return "fraudulent transaction on my account"
+
+
+def the_fraud(known: Mapping[str, Any]) -> str:
+    """The same, to use in a sentence: "a fraudulent transaction of ...", "fraudulent
+    transactions totalling ..."."""
+    return f"{'' if _several(known) else 'a '}{fraud_summary(known)}"
+
+
+def _days(known: Mapping[str, Any]) -> str:
+    """The days of a fraud over several days: "3 Jan 2027 to 5 Jan 2027"."""
+    when: date | None = known.get("transaction_date")
+    first = format_day(when) if when else "[date of the first fraudulent transaction]"
+    return f"{first} to {format_day(known['last_transaction_date'])}"
+
+
+def transaction_lines(known: Mapping[str, Any], account: bool = True) -> list[str]:
+    """The account and the transactions, one per line, with [blanks] for what isn't known.
+    `account`: start with the account (or card) line."""
     when: date | None = known.get("transaction_date")
     amount: Decimal | None = known.get("gross_loss_inr")
     lost = format_inr(amount) if amount else "[amount lost]"
     several = _several(known)
     if several:
-        last: date = known["last_transaction_date"]
-        first = format_day(when) if when else "[date of the first fraudulent transaction]"
-        days = f"{first} to {format_day(last)}"
-        if when and amount:
-            subject = f"Complaint: fraudulent transactions totalling {lost}, {days}"
-        else:
-            subject = "Complaint: fraudulent transactions on my account"
-        dates = f"Dates of the fraudulent transactions: {days}"
+        dates = f"Dates of the fraudulent transactions: {_days(known)}"
         lost_line = f"Total amount lost: {lost}"
     else:
         day = format_day(when) if when else "[date of the fraudulent transaction]"
-        if when and amount:
-            subject = f"Complaint: fraudulent transaction of {lost} on {day}"
-        else:
-            subject = "Complaint: fraudulent transaction on my account"
         dates = f"Date of the fraudulent transaction: {day}"
         lost_line = f"Amount lost: {lost}"
 
     if known.get("credit_card"):
-        account = "Card: [last 4 digits of your card]"
+        account_line = "Card: [last 4 digits of your card]"
         source = "card statement or app"
         label, blank = "Transaction reference", "reference"
     else:
-        account = "Account number: [your account number]"
+        account_line = "Account number: [your account number]"
         source = "bank statement or app"
         label, blank = "Transaction reference (UTR)", "UTR"
     if several:
@@ -74,12 +118,16 @@ def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
         reference = f"{label}: [{blank} of each transaction, from your {source}]"
     else:
         reference = f"{label}: [{blank}, from your {source}]"
-    details = [account, dates, lost_line]
+    details = [account_line, dates, lost_line] if account else [dates, lost_line]
     recovered: Decimal | None = known.get("recovered_inr")
     if recovered:
         details.append(f"Amount already returned to me: {format_inr(recovered)}")
     details.append(reference)
+    return details
 
+
+def reported_text(known: Mapping[str, Any]) -> str | None:
+    """When and where the fraud was reported, in the victim's voice; None if nowhere yet."""
     reported = []
     if reported_on := known.get("reported_to_bank_on"):
         line = f"I first reported this fraud to the bank on {format_day(reported_on)}"
@@ -91,18 +139,7 @@ def bank_complaint(known: Mapping[str, Any]) -> tuple[str, str]:
             "I also reported it to the national cybercrime helpline (1930 or cybercrime.gov.in) "
             f"on {format_day(ncrp_on)}."
         )
-
-    intro, requests = _opening(known)
-    paragraphs = [
-        "To: [your bank's name]",
-        "Dear Sir or Madam,",
-        intro,
-        "\n".join(details),
-        *([" ".join(reported)] if reported else []),
-        "Please:\n" + "\n".join(f"{i}. {text}" for i, text in enumerate(requests, start=1)),
-        "Yours faithfully,\n[your name]\n[your registered mobile number]",
-    ]
-    return subject, "\n\n".join(paragraphs)
+    return " ".join(reported) or None
 
 
 def save_bank_complaint(case: Case) -> tuple[Proposal, list[str]]:
@@ -158,7 +195,7 @@ def _opening(known: Mapping[str, Any]) -> tuple[str, list[str]]:
         and crosses_rule_change(when, known.get("last_transaction_date"))
         and rules_cover(how, older=False) is not False
     ):
-        requests.insert(2, _newer_rules_request())
+        requests.insert(2, newer_rules_request())
     if sentence := how_sentence(known):
         intro += f" {sentence}"
     return intro, requests
@@ -187,11 +224,12 @@ _HOW = {
 }
 
 
-def _newer_rules_request() -> str:
+def newer_rules_request(ask: str = "Examine") -> str:
+    """For a fraud that crosses 1 Jan 2027: the later payments fall under the 2026 rules."""
     book = load_rule_book()
     card = book.card("rbi2026.applicability")
     return (
-        "Examine the transactions made on or after 1 Jan 2027 under the "
+        f"{ask} the transactions made on or after 1 Jan 2027 under the "
         f"{book.sources[card.source].title}, which apply to them (para {card.paragraph})."
     )
 

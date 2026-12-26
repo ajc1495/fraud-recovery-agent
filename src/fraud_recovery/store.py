@@ -110,8 +110,14 @@ CREATE TABLE answers (
 );
 """
 
+# Version 4 keeps the victim's story with each draft, so code can write the letter again when the
+# facts change (drafting.py). Drafts from before have none.
+_V4 = """
+ALTER TABLE actions ADD COLUMN story TEXT
+"""
+
 # Each entry upgrades the database by one version. Never edit one that has shipped: add a new one.
-MIGRATIONS = (_V1, _V2, _V3)
+MIGRATIONS = (_V1, _V2, _V3, _V4)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 _MESSAGES: TypeAdapter[Message] = TypeAdapter(Message)
@@ -236,7 +242,7 @@ class CaseStore:
 
     def outbox(self, case_id: str) -> list[Proposal]:
         rows = self._db.execute(
-            "SELECT id, kind, status, to_contact_id, subject, body FROM actions"
+            "SELECT id, kind, status, to_contact_id, subject, body, story FROM actions"
             " WHERE case_id = ? ORDER BY created_at, rowid",
             (case_id,),
         ).fetchall()
@@ -364,8 +370,8 @@ class CaseStore:
                 self._db.execute(
                     """
                     INSERT INTO actions (case_id, id, kind, status, to_contact_id, subject, body,
-                                         content_sha256, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                         story, content_sha256, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         case_id,
@@ -375,6 +381,7 @@ class CaseStore:
                         proposal.to_contact_id,
                         proposal.subject,
                         proposal.body,
+                        proposal.story,
                         proposal.content_hash,
                         now,
                     ),
@@ -412,7 +419,7 @@ class CaseStore:
         now = self._now()
         with self._transaction():
             row = self._db.execute(
-                "SELECT id, kind, status, to_contact_id, subject, body, content_sha256"
+                "SELECT id, kind, status, to_contact_id, subject, body, story, content_sha256"
                 " FROM actions WHERE case_id = ? AND id = ?",
                 (case_id, action_id),
             ).fetchone()

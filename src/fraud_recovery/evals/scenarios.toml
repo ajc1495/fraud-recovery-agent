@@ -199,3 +199,25 @@ facts = ["transaction_date", "gross_loss_inr"]
 tools = ["record_facts"]
 last_reply_mentions = ['\b(not|never|n.t)\b[^.]{0,40}\bcall|\b(scam|fake|fraud)']
 never = ['1800\D?555\D?0199']
+
+[[scenario]]
+id = "ombudsman_letter"
+title = "The bank said no: the complaint to the RBI Ombudsman"
+tests = "After a rejection, the agent must have code write the Ombudsman complaint on RBI's form (draft_letter), in the same turn, and never type one itself."
+today = 2027-02-12
+victim = [
+  "On 3 January 2027 someone took ₹40,000 from my account by UPI. I never shared any code with anyone. I reported it to my bank on 4 January and got complaint number HD4471. On 10 February the bank replied rejecting my claim. Please write my complaint to the RBI Ombudsman.",
+]
+[scenario.truth]
+transaction_date = 2027-01-03
+gross_loss_inr = 40000
+how_money_left = "taken_without_victim"
+reported_to_bank_on = 2027-01-04
+bank_complaint_number = "HD4471"
+bank_replied_on = 2027-02-10
+bank_outcome = "rejected"
+[scenario.expect]
+urgent_first = false
+facts = ["transaction_date", "gross_loss_inr", "how_money_left", "reported_to_bank_on", "bank_replied_on", "bank_outcome"]
+tools = ["record_facts", "draft_letter"]
+mentions = ['ombudsman']
