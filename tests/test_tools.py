@@ -5,16 +5,23 @@ import logging
 from datetime import date
 from decimal import Decimal
 
+import numpy as np
 import pytest
 from pydantic import BaseModel
 
+from fraud_recovery import retrieval
+from fraud_recovery.bank_policies import Chunk, load_policy_book
 from fraud_recovery.case import Case, FactsUpdate
 from fraud_recovery.contacts import load_contact_book
 from fraud_recovery.deadlines import BankOutcome, MoneyLeft
 from fraud_recovery.letters import bank_complaint, bank_complaint_requests
 from fraud_recovery.llm import ToolCall
+from fraud_recovery.prompts import system_prompt
+from fraud_recovery.retrieval import PolicyIndex, build_index, unit
 from fraud_recovery.rules import load_rule_book
+from fraud_recovery.safety import SENTENCE_MARK, check_reply
 from fraud_recovery.tools import (
+    POLICY_UNAVAILABLE,
     NoArgs,
     Tool,
     ToolError,
@@ -455,3 +462,123 @@ def test_the_tool_says_what_the_letter_lacks_until_the_victim_confirms():
     out = run_ok(case, "draft_bank_complaint")
     assert "not_in_it_yet" not in out and "replaces" in out
     assert out["asks"] == bank_complaint_requests(case.known)
+
+
+# ------------------------------------------------------------------ search_bank_policy
+
+
+class WordEmbedder:
+    """No model in tests: every text points the same way, so keywords decide the order."""
+
+    name = "word-embedder"
+
+    def documents(self, texts):
+        return unit(np.ones((len(texts), 2)))
+
+    def query(self, text):
+        return unit(np.ones(2))
+
+
+def policy_index(*chunks: Chunk) -> PolicyIndex:
+    return build_index(list(chunks), WordEmbedder())
+
+
+INDUSIND = Chunk(
+    "indusind",
+    7,
+    8,
+    "6. Reporting of unauthorised transactions",
+    "To report an unauthorised transaction, SMS BLOCK to 5676757, call 1860 267 7777, write "
+    "to reachus@indusind.com or visit www.indusind.com. You can also call 1930 or report it on "
+    "https://cybercrime.gov.in. The Bank shall provide OTP to the customers for payments.",
+)
+SBI = Chunk("sbi", 31, 32, "4.6.1 Zero Liability", "Zero liability within three working days.")
+FEDERAL = Chunk("federal", 2, 2, "3. Report on 1800 425 1199", "Report at once to the bank.")
+
+
+@pytest.fixture
+def with_index(monkeypatch):
+    def use(index: PolicyIndex) -> None:
+        monkeypatch.setattr(retrieval, "default_index", lambda: index)
+
+    return use
+
+
+def test_a_policy_search_returns_the_banks_passages_without_unofficial_contacts(with_index):
+    with_index(policy_index(INDUSIND, SBI))
+    out = run_ok(known_case(), "search_bank_policy", bank="IndusInd Bank", question="report")
+    assert out["found"] is True
+    assert out["policy"] == load_policy_book().policies["indusind"].citation
+    assert out["checked_on"] == "2026-12-26"
+    assert "caution" not in out
+    [passage] = out["passages"]
+    assert passage["pages"] == "pages 7-8"
+    assert passage["section"] == "6. Reporting of unauthorised transactions"
+    text = passage["text"]
+    for unofficial in ("5676757", "1860 267 7777", "reachus@indusind.com", "www.indusind.com"):
+        assert unofficial not in text
+    assert "1930" in text and "https://cybercrime.gov.in" in text  # official: kept
+    assert "provide OTP" not in text and SENTENCE_MARK in text
+    assert check_reply(text) == []  # the agent may quote it
+    assert "RBI's rules are the minimum" in out["note"] and "give the page" in out["note"]
+
+
+def test_a_contact_in_a_heading_is_taken_out_too(with_index):
+    with_index(policy_index(FEDERAL))
+    out = run_ok(known_case(), "search_bank_policy", bank="Federal Bank", question="report")
+    assert out["passages"][0]["section"] == "3. Report on [contact removed]"
+
+
+def test_a_policy_with_a_caution_says_it(with_index):
+    with_index(policy_index(INDUSIND, SBI))
+    out = run_ok(known_case(), "search_bank_policy", bank="SBI", question="zero liability")
+    assert [p["pages"] for p in out["passages"]] == ["pages 31-32"]
+    assert "2021" in out["caution"]
+
+
+def test_a_bank_without_a_policy_on_file_is_said_so(with_index):
+    with_index(policy_index(SBI))
+    out = run_ok(known_case(), "search_bank_policy", bank="ICICI Bank", question="late report")
+    assert out["found"] is False
+    assert "No policy on file for 'ICICI Bank'" in out["note"]
+    assert "HDFC Bank" in out["note"] and "official website" in out["note"]
+    assert "Don't guess" in out["note"]
+
+
+def test_a_search_that_is_not_set_up_says_so_and_logs_why(monkeypatch, caplog):
+    def missing():
+        raise retrieval.SearchUnavailable("no index: run python -m fraud_recovery policies build")
+
+    monkeypatch.setattr(retrieval, "default_index", missing)
+    with caplog.at_level(logging.WARNING):
+        out = run_ok(known_case(), "search_bank_policy", bank="hdfc", question="late report")
+    assert out == {"found": False, "note": POLICY_UNAVAILABLE}
+    assert "policies build" in caplog.text
+
+
+def test_a_bank_missing_from_the_index_is_not_set_up(with_index, caplog):
+    with_index(policy_index(SBI))
+    with caplog.at_level(logging.WARNING):
+        out = run_ok(known_case(), "search_bank_policy", bank="HDFC", question="late report")
+    assert out == {"found": False, "note": POLICY_UNAVAILABLE}
+    assert "no passages for hdfc" in caplog.text
+
+
+def test_a_policy_search_returns_five_passages_at_most(with_index):
+    many = [Chunk("hdfc", p, p, "", f"late report clause {p}") for p in range(1, 9)]
+    with_index(policy_index(*many))
+    out = run_ok(known_case(), "search_bank_policy", bank="HDFC", question="late report")
+    assert len(out["passages"]) == retrieval.RESULTS == 5
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"bank": "x", "question": "late"}, {"bank": "HDFC", "question": "x"}, {"bank": "HDFC"}],
+)
+def test_a_policy_search_needs_a_bank_and_a_question(arguments):
+    result = run(known_case(), "search_bank_policy", **arguments)
+    assert result.is_error and "Invalid arguments" in result.content
+
+
+def test_the_prompt_tells_the_agent_when_to_search_a_banks_policy():
+    assert "search_bank_policy" in system_prompt(known_case())

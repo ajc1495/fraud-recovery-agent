@@ -5,14 +5,17 @@ import asyncio
 import io
 from datetime import date
 
+import numpy as np
 import pytest
 
 from fraud_recovery import cli
 from fraud_recovery.agent import Agent
+from fraud_recovery.bank_policies import Chunk, Fetched, load_policy_book
 from fraud_recovery.case import Case
 from fraud_recovery.config import PROVIDERS, ConfigError, make_llm
 from fraud_recovery.llm import AssistantMessage, FakeLLM, LLMError, ToolCall, UserMessage
 from fraud_recovery.openai_compat import MAX_WAIT_S
+from fraud_recovery.retrieval import build_index, unit
 from fraud_recovery.store import CaseStore
 from fraud_recovery.tools import default_registry
 
@@ -173,3 +176,86 @@ def test_the_chat_command_asks_how_the_money_left_and_saves_the_answer(no_key, m
     [summary] = store.list_cases()
     assert store.load(summary.id, TODAY)[0].confirmed("how_money_left")
     store.close()
+
+
+# ------------------------------------------------------------------ policies
+
+
+class FlatEmbedder:
+    """Stands in for the real model (no download in tests): every text points the same way."""
+
+    name = "flat"
+
+    made: list[bool] = []
+
+    def __init__(self, cache_dir, query_prefix=True, offline=False) -> None:
+        FlatEmbedder.made.append(offline)
+
+    def documents(self, texts):
+        return unit(np.ones((len(texts), 2)))
+
+    def query(self, text):
+        return unit(np.ones(2))
+
+
+PASSAGES = [
+    Chunk("hdfc", 9, 10, "4. Liability", "Reported within 3 working days: zero liability."),
+    Chunk("hdfc", 11, 11, "Annexure 1", "Call 1800 266 4332 for any help."),
+]
+
+
+@pytest.fixture
+def policy_data(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "POLICY_DATA", tmp_path)
+    monkeypatch.setattr(cli, "FastEmbedder", FlatEmbedder)
+    return tmp_path
+
+
+def test_policies_are_built_and_what_is_missing_is_said(policy_data, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "policy_chunks", lambda folder: (PASSAGES, ["kotak"]))
+    assert cli.main(["policies", "build"]) == 0
+    out = capsys.readouterr().out
+    assert "Not there, or changed: kotak. Run: policies fetch" in out
+    assert "2 passages from 1 policies" in out
+    assert (policy_data / "index" / "chunks.json").exists()
+
+
+def test_nothing_to_build_fails(policy_data, monkeypatch):
+    monkeypatch.setattr(cli, "policy_chunks", lambda folder: ([], ["sbi"]))
+    assert cli.main(["policies", "build"]) == 1
+
+
+def test_fetch_fails_unless_every_policy_is_ok(policy_data, monkeypatch, capsys):
+    results = [Fetched("sbi", "ok", "already there"), Fetched("hdfc", "changed", "saved aside")]
+    monkeypatch.setattr(cli, "fetch_policies", lambda folder: results)
+    assert cli.main(["policies", "fetch"]) == 1
+    assert "hdfc       changed  saved aside" in capsys.readouterr().out
+    monkeypatch.setattr(cli, "fetch_policies", lambda folder: results[:1])
+    assert cli.main(["policies", "fetch"]) == 0
+
+
+def test_search_shows_what_the_agent_would_get(policy_data, capsys):
+    build_index(PASSAGES, FlatEmbedder(None)).save(policy_data / "index")
+    FlatEmbedder.made.clear()
+    assert cli.main(["policies", "search", "HDFC Bank", "zero liability"]) == 0
+    assert FlatEmbedder.made == [True]  # searching never downloads the model
+    out = capsys.readouterr().out
+    assert out.startswith(load_policy_book().policies["hdfc"].citation)
+    assert "1. pages 9-10  4. Liability" in out
+    assert "1800 266 4332" not in out and "[contact removed]" in out
+    assert cli.main(["policies", "search", "ICICI", "zero liability"]) == 1
+
+
+def test_eval_scores_both_question_sets(policy_data, capsys):
+    build_index(PASSAGES, FlatEmbedder(None)).save(policy_data / "index")
+    assert cli.main(["policies", "eval"]) == 0
+    out = capsys.readouterr().out
+    assert "tune: sbi.zero can't be scored: no passages for sbi" in out
+    assert "tune: hdfc.limited can't be scored: no passage answers it" in out
+    assert "tune  both     1 scored  recall@5=1.00  MRR=1.00  missed: none" in out
+    assert "check: no question can be scored" in out
+
+
+def test_search_without_an_index_is_a_setup_problem(policy_data, capsys):
+    assert cli.main(["policies", "search", "hdfc", "late"]) == 2
+    assert "Setup problem" in capsys.readouterr().err

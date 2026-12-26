@@ -1,0 +1,274 @@
+# Questions for the bank-policy search, each with what the right passage must contain.
+# expect: patterns (regular expressions, lowercase) that must all match one passage. The
+# evaluation reports a question that no passage answers, or that too many passages match.
+# Two wordings per topic, alternating between banks, so no wording is tuned to one policy.
+
+[[question]]
+id = "sbi.zero"
+bank = "sbi"
+ask = "Someone else took the money and I told the bank within two days. Will I lose anything?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "sbi.limited"
+bank = "sbi"
+ask = "What happens if I tell the bank 5 days late?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "sbi.shadow"
+bank = "sbi"
+ask = "When will the bank put the money back in my account while it investigates?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "sbi.resolve"
+bank = "sbi"
+ask = "Within how many days must the bank finish looking into the fraud?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "sbi.negligence"
+bank = "sbi"
+ask = "I gave the OTP to the caller. Am I responsible for the loss?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']
+
+[[question]]
+id = "hdfc.zero"
+bank = "hdfc"
+ask = "Do I get all my money back if the fraud wasn't my fault and I reported it at once?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "hdfc.limited"
+bank = "hdfc"
+ask = "I reported the fraud six days after the bank's SMS. How much of the loss do I bear?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "hdfc.shadow"
+bank = "hdfc"
+ask = "How soon does the bank credit the amount after I report it?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "hdfc.resolve"
+bank = "hdfc"
+ask = "How long can the bank take to decide my complaint?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "hdfc.negligence"
+bank = "hdfc"
+ask = "The fraudster got my PIN from me. Does the bank still pay?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']
+
+[[question]]
+id = "kotak.zero"
+bank = "kotak"
+ask = "Someone else took the money and I told the bank within two days. Will I lose anything?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "kotak.limited"
+bank = "kotak"
+ask = "What happens if I tell the bank 5 days late?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "kotak.shadow"
+bank = "kotak"
+ask = "When will the bank put the money back in my account while it investigates?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "kotak.resolve"
+bank = "kotak"
+ask = "Within how many days must the bank finish looking into the fraud?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "kotak.negligence"
+bank = "kotak"
+ask = "I gave the OTP to the caller. Am I responsible for the loss?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']
+
+[[question]]
+id = "pnb.zero"
+bank = "pnb"
+ask = "Do I get all my money back if the fraud wasn't my fault and I reported it at once?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "pnb.limited"
+bank = "pnb"
+ask = "I reported the fraud six days after the bank's SMS. How much of the loss do I bear?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "pnb.shadow"
+bank = "pnb"
+ask = "How soon does the bank credit the amount after I report it?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "pnb.resolve"
+bank = "pnb"
+ask = "How long can the bank take to decide my complaint?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "pnb.negligence"
+bank = "pnb"
+ask = "The fraudster got my PIN from me. Does the bank still pay?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']
+
+[[question]]
+id = "canara.zero"
+bank = "canara"
+ask = "Someone else took the money and I told the bank within two days. Will I lose anything?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "canara.limited"
+bank = "canara"
+ask = "What happens if I tell the bank 5 days late?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "canara.shadow"
+bank = "canara"
+ask = "When will the bank put the money back in my account while it investigates?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "canara.resolve"
+bank = "canara"
+ask = "Within how many days must the bank finish looking into the fraud?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "canara.negligence"
+bank = "canara"
+ask = "I gave the OTP to the caller. Am I responsible for the loss?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']
+
+[[question]]
+id = "union.zero"
+bank = "union"
+ask = "Do I get all my money back if the fraud wasn't my fault and I reported it at once?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "union.limited"
+bank = "union"
+ask = "I reported the fraud six days after the bank's SMS. How much of the loss do I bear?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "union.shadow"
+bank = "union"
+ask = "How soon does the bank credit the amount after I report it?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "union.resolve"
+bank = "union"
+ask = "How long can the bank take to decide my complaint?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "union.negligence"
+bank = "union"
+ask = "The fraudster got my PIN from me. Does the bank still pay?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']
+
+[[question]]
+id = "idfcfirst.zero"
+bank = "idfcfirst"
+ask = "Someone else took the money and I told the bank within two days. Will I lose anything?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "idfcfirst.limited"
+bank = "idfcfirst"
+ask = "What happens if I tell the bank 5 days late?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "idfcfirst.shadow"
+bank = "idfcfirst"
+ask = "When will the bank put the money back in my account while it investigates?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "idfcfirst.resolve"
+bank = "idfcfirst"
+ask = "Within how many days must the bank finish looking into the fraud?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "idfcfirst.negligence"
+bank = "idfcfirst"
+ask = "I gave the OTP to the caller. Am I responsible for the loss?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']
+
+[[question]]
+id = "indusind.zero"
+bank = "indusind"
+ask = "Do I get all my money back if the fraud wasn't my fault and I reported it at once?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "indusind.limited"
+bank = "indusind"
+ask = "I reported the fraud six days after the bank's SMS. How much of the loss do I bear?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "indusind.shadow"
+bank = "indusind"
+ask = "How soon does the bank credit the amount after I report it?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "indusind.resolve"
+bank = "indusind"
+ask = "How long can the bank take to decide my complaint?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "indusind.negligence"
+bank = "indusind"
+ask = "The fraudster got my PIN from me. Does the bank still pay?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']
+
+[[question]]
+id = "federal.zero"
+bank = "federal"
+ask = "Someone else took the money and I told the bank within two days. Will I lose anything?"
+expect = ['zero liability', '(?:three|3) working days']
+
+[[question]]
+id = "federal.limited"
+bank = "federal"
+ask = "What happens if I tell the bank 5 days late?"
+expect = ['(?:four|4)(?:th)?\s*(?:to|-|and)\s*(?:seven|7)(?:th)? working days?|beyond (?:three|3) working days']
+
+[[question]]
+id = "federal.shadow"
+bank = "federal"
+ask = "When will the bank put the money back in my account while it investigates?"
+expect = ['10 working days|ten working days', 'credit']
+
+[[question]]
+id = "federal.resolve"
+bank = "federal"
+ask = "Within how many days must the bank finish looking into the fraud?"
+expect = ['90 days|ninety days', 'complaint', 'resolv|establish']
+
+[[question]]
+id = "federal.negligence"
+bank = "federal"
+ask = "I gave the OTP to the caller. Am I responsible for the loss?"
+expect = ['entire loss|bear the (?:entire|whole|full)|full liability|complete liability', 'otp|pin|password|credential']

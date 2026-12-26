@@ -16,6 +16,9 @@ the model one retry with the reason, then sends a safe reply written by code.
 **Drafts** (`check_draft`): the same checks, plus no secret values, on messages the model drafts
 for the victim to send.
 
+**Text from outside** (`redact_contacts`), on passages of a bank's policy before the model reads
+them: the contacts the output gate would refuse are taken out, so the model can't pass them on.
+
 **Grounding** (`ungrounded_numbers`), logged only for now: amounts and dates in a reply that
 appear nowhere in the case file or the conversation.
 
@@ -266,19 +269,27 @@ _DOMAIN = re.compile(
     re.IGNORECASE,
 )
 _TRAILING = ".,;:!?)]}'\"\u2019\u201d\u2026\u0964"  # the last is the Hindi full stop
-# Phone numbers by shape: Indian mobiles, toll-free 1800/1860, landlines with an STD code.
+# Phone numbers by shape, however the digits are grouped: Indian mobiles ("98765 43210", "987 654
+# 3210"), toll-free 1800/1860 numbers ("1800 1030", "1800 11 2211", "1860 267 7777") and landlines
+# with an STD code ("022 4220 7777", "(080) 2659 9990"). The first version knew one grouping of
+# each, and two real bank policies wrote theirs another way.
 _PHONE_SHAPES = re.compile(
     r"(?<![\w+])(?:"
-    r"(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}"
-    r"|18[06]0[\s-]?\d{3}[\s-]?\d{3,4}"
-    r"|0\d{2,4}[\s-]\d{6,8}"
+    r"(?:\+?91[\s-]?|0)?[6-9](?:[\s-]?\d){9}"
+    r"|18[06]0(?:[\s-]?\d){4,7}"
+    r"|\(?0\d{2,4}\)?[\s-](?:\d[\s-]?){5,7}\d"
     r")(?!\d)"
 )
-# Any number after a word that offers it as a phone number: "call 112", "helpline 155260". It
-# ends before opening hours and the next line: "call 1930 24x7" offers 1930.
+# Any number after a word that offers it as a phone number: "call 112", "helpline 155260", "SMS
+# BLOCK to 5676757" (a bank's short code, which has no phone shape). It ends before opening hours
+# and the next line: "call 1930 24x7" offers 1930. A comma and a digit after it make it an amount
+# ("1,00,000"); a comma alone is punctuation ("SMS 5676757, then call"). A full stop ends the
+# search, except in "No." ("Helpline No. 155260").
 _PHONE_AFTER_WORD = re.compile(
-    r"\b(?:call|calling|dial|ring|phone|helpline|hotline|whatsapp|toll[- ]free)\b"
-    r"[^\d\n.]{0,20}?(?<![A-Za-z])(?P<number>\+?\d(?:(?!24\s?[x×/]\s?7)[\d \t-]){1,14}\d)(?![\d,])",
+    r"\b(?:call|calling|dial|ring|phone|helpline|hotline|whatsapp|toll[- ]free|sms|short ?code)\b"
+    r"(?:\bno\.|[^\d\n.]){0,20}?(?<![A-Za-z])"
+    r"(?P<number>\+?\d(?:(?!24\s?[x×/]\s?7)[\d \t-]){1,14}\d)"
+    r"(?!\d|,\d)",
     re.IGNORECASE,
 )
 _SPACED_DASH = re.compile(r"\s-\s")
@@ -395,9 +406,85 @@ def _unlisted_contacts(text: str) -> list[str]:
     return problems
 
 
+CONTACT_MARK = "[contact removed]"
+SENTENCE_MARK = "[sentence removed]"
+WITHHELD = "[passage withheld: the reply check would refuse it]"
+
+
+@dataclass(frozen=True)
+class Redacted:
+    text: str
+    removed: tuple[str, ...] = ()  # the contacts taken out
+
+
+def redact_contacts(text: str) -> Redacted:
+    """Text from outside, such as a bank's policy, made safe to repeat: every phone number, link
+    and email that isn't an official contact is replaced by CONTACT_MARK, found exactly as the
+    output gate finds them, and a sentence the gate would read as asking for a secret ("the bank
+    shall provide OTP to customers") by SENTENCE_MARK. If the gate would still object, the whole
+    text is withheld: the check after the cut is what makes that a promise."""
+    book = load_contact_book()
+    text = plain_text(text)
+
+    def unlisted(value: str, kind: ContactKind) -> bool:
+        contact = book.match(value)
+        return contact is None or contact.kind is not kind
+
+    def blank(match: re.Match[str]) -> str:
+        return " " * len(match.group())
+
+    spans: list[tuple[int, int, str]] = []  # (start, end, value), in the text's own positions
+    for m in _EMAIL.finditer(text):
+        if unlisted(m.group(), ContactKind.EMAIL):
+            spans.append((m.start(), m.end(), m.group()))
+    # Links are looked for as the gate does: with the emails blanked out, then the URLs.
+    rest = _EMAIL.sub(blank, text)
+    links = list(_URL.finditer(rest))
+    links += _DOMAIN.finditer(_URL.sub(blank, rest))
+    for m in links:
+        value = m.group().rstrip(_TRAILING)
+        if unlisted(value, ContactKind.WEBSITE):
+            spans.append((m.start(), m.start() + len(value), value))
+    numbers = [(m.start(), m.group()) for m in _PHONE_SHAPES.finditer(text)]
+    numbers += [
+        (m.start("number"), m.group("number"))
+        for m in _PHONE_AFTER_WORD.finditer(text)
+        if not _is_amount(text, *m.span("number")) and not _YEAR.fullmatch(m.group("number"))
+    ]
+    for start, number in numbers:
+        value = _SPACED_DASH.split(number)[0]
+        if unlisted(value, ContactKind.PHONE):
+            spans.append((start, start + len(value), value))
+    out, removed, last = [], [], 0
+    for start, end, value in sorted(spans):
+        if start < last:  # inside one already cut (a number inside a link): cut further
+            if end > last:
+                last = end
+            continue
+        out += [text[last:start], CONTACT_MARK]
+        removed.append(value)
+        last = end
+    cut = "".join([*out, text[last:]])
+    cut = _SENTENCE.sub(
+        lambda m: (
+            m.group()[: len(m.group()) - len(m.group().lstrip())] + SENTENCE_MARK
+            if _asks_for_secret(m.group())
+            else m.group()
+        ),
+        cut,
+    )
+    if check_reply(cut):  # the output gate itself, in both of its views
+        return Redacted(WITHHELD, tuple(removed))
+    return Redacted(cut, tuple(removed))
+
+
+def _asks_for_secret(sentence: str) -> bool:
+    return _ASKS.search(sentence) is not None and not _NOT_A_REQUEST.search(sentence)
+
+
 def _secret_requests(text: str) -> list[str]:
     for sentence in _SENTENCE.findall(text):
-        if _ASKS.search(sentence) and not _NOT_A_REQUEST.search(sentence):
+        if _asks_for_secret(sentence):
             return [
                 "asks for an OTP, PIN, CVV, password or card number "
                 f'("{sentence.strip()[:80]}"): never ask for one'

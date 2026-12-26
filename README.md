@@ -79,6 +79,14 @@ runs on a scripted fake model.
 - **A fraud over several days**: the deadlines count from the first payment, so the victim is never told they have more
   time than they do; payments on both sides of 1 January 2027 get the older rules for the earlier ones and are told
   which later ones the 2026 rules cover; the letter lists every payment.
+- **The victim's own bank's policy** ([`bank_policies.py`](src/fraud_recovery/bank_policies.py),
+  [`retrieval.py`](src/fraud_recovery/retrieval.py)): every bank must publish a policy on unauthorised transactions, and
+  RBI's rules leave some answers to it. The agent searches nine banks' policies and quotes the bank's own words with the
+  page. Each PDF comes from the bank's own site and is pinned by its SHA-256. The search combines keywords (BM25, written by
+  hand) with embeddings computed on the laptop (free, and no text leaves it). Measured on questions with known answers, the
+  right passage was in the five shown for 44 of 45, and for 33 of 33 written afterwards to check for overfitting; keywords
+  or embeddings alone missed up to one in six. Numbers, links and emails in a policy that aren't on the verified list are
+  removed before the model reads it.
 - **Safety gates** ([`safety.py`](src/fraud_recovery/safety.py)): OTPs, PINs, CVVs, passwords and card numbers are removed
   from the victim's message before it is saved, logged or shown to the model, and the victim is told not to share them.
   Every reply is checked before the victim sees it: a phone number, link or email that isn't on the verified list, or a
@@ -189,6 +197,20 @@ never to the model:
 
 Use **made-up details only**: free model tiers may keep what you send. Each model on Groq's free tier allows about
 100 requests and 200,000 tokens a day (roughly 50 calls of the agent); switch with `--model openai/gpt-oss-20b` or `--model qwen/qwen3.8-27b` when one runs out.
+
+### Search the banks' policies
+
+The policies aren't in the repository (they are the banks' documents). Download them from the banks' sites (each file's
+SHA-256 is checked), then build the search index; the first build also downloads the embedding model (about 65 MB, once):
+
+```powershell
+python -m fraud_recovery policies fetch
+python -m fraud_recovery policies build
+python -m fraud_recovery policies search "HDFC Bank" "what if I report the fraud after 5 days"
+python -m fraud_recovery policies eval                                # measure the search
+```
+
+Without an index, the agent's policy search says it isn't set up, and the agent doesn't guess.
 
 ### Run the evaluation
 
